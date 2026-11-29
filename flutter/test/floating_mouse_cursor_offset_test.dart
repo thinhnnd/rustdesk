@@ -96,6 +96,7 @@ void main() {
 
     final ffi = _Ffi();
     ffi.ffiModel.virtualMouseMode.setShowVirtualMouse(true);
+    ffi.ffiModel.virtualMouseMode.setShowTouchVirtualMouse(true);
     await tester.pumpWidget(MaterialApp(
       home: Provider<CursorModel>.value(
         value: ffi.cursorModel,

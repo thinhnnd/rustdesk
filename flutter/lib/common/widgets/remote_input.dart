@@ -305,6 +305,7 @@ class _RawTouchGestureDetectorRegionState
         // If pan already handled 'down', don't send it again.
         if (lastTapDownDetails != null && !_touchModePanStarted) {
           await inputModel.tapDown(MouseButtons.left);
+          await Future.delayed(const Duration(milliseconds: 35));
         }
         await inputModel.tapUp(MouseButtons.left);
       }
@@ -327,7 +328,10 @@ class _RawTouchGestureDetectorRegionState
         return;
       }
       // Mobile, "Mouse mode"
-      await inputModel.tap(MouseButtons.left);
+      await ffi.cursorModel.syncCursorPosition();
+      await inputModel.tapDown(MouseButtons.left);
+      await Future.delayed(const Duration(milliseconds: 35));
+      await inputModel.tapUp(MouseButtons.left);
     }
   }
 
@@ -923,7 +927,7 @@ class _RawTouchGestureDetectorRegionState
           GestureRecognizerFactoryWithHandlers<CustomTouchGestureRecognizer>(
               () => CustomTouchGestureRecognizer(), (instance) {
         instance.gestureSettings =
-            const DeviceGestureSettings(touchSlop: 8.0);
+            const DeviceGestureSettings(touchSlop: 14.0);
         instance.onOneFingerPanStart =
             (DragStartDetails d) => onOneFingerPanStart(context, d);
         instance
