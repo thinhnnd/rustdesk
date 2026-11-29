@@ -74,12 +74,14 @@ class RemotePage extends StatefulWidget {
   RemotePage(
       {Key? key,
       required this.id,
+      this.loginMethod = '',
       this.password,
       this.isSharedPassword,
       this.forceRelay})
       : super(key: key);
 
   final String id;
+  final String loginMethod;
   final String? password;
   final bool? isSharedPassword;
   final bool? forceRelay;
@@ -121,6 +123,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   final FocusNode _mobileFocusNode = FocusNode();
   final FocusNode _physicalFocusNode = FocusNode();
   var _showEdit = false; // use soft keyboard
+  bool _openingSoftKeyboard = false;
 
   Worker? _waylandKeyboardGateWorker;
   bool _waylandKeyboardGateInitialized = false;
@@ -143,6 +146,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     gFFI.ffiModel.updateEventListener(sessionId, widget.id);
     gFFI.start(
       widget.id,
+      loginMethod: widget.loginMethod,
       password: widget.password,
       isSharedPassword: widget.isSharedPassword,
       forceRelay: widget.forceRelay,
@@ -159,6 +163,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           .showLoading(translate('Connecting...'), onCancel: closeConnection);
     });
     WakelockManager.enable(_uniqueKey);
+    _mobileFocusNode.addListener(_onMobileFocusChanged);
     _physicalFocusNode.requestFocus();
     HardwareKeyboard.instance.addHandler(_handleLocalKeyEvent);
     gFFI.inputModel.listenToMouse(true);
@@ -226,6 +231,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     gFFI.imageModel.disposeImage();
     gFFI.cursorModel.disposeImages();
     await gFFI.invokeMethod("enable_soft_keyboard", true);
+    _mobileFocusNode.removeListener(_onMobileFocusChanged);
     _mobileFocusNode.dispose();
     _physicalFocusNode.dispose();
     clearWaylandKeyboardPromptSuppressedForConnection(sessionId.toString());
@@ -323,8 +329,28 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         ),
       );
 
+  void _onMobileFocusChanged() {
+    if (!mounted || !_showEdit || _mobileFocusNode.hasFocus) return;
+    if (gFFI.chatModel.inputNode.hasFocus) return;
+    Future.microtask(() {
+      if (!mounted || !_showEdit || _mobileFocusNode.hasFocus) return;
+      if (gFFI.chatModel.inputNode.hasFocus) return;
+      final primary = FocusManager.instance.primaryFocus;
+      if (primary != null &&
+          primary != _mobileFocusNode &&
+          primary != _physicalFocusNode &&
+          primary is! FocusScopeNode) {
+        return;
+      }
+      _mobileFocusNode.requestFocus();
+    });
+  }
+
   void onSoftKeyboardChanged(bool visible) {
     if (!visible) {
+      if (_openingSoftKeyboard) {
+        return;
+      }
       _showEdit = false;
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
       // [pi.version.isNotEmpty] -> check ready or not, avoid login without soft-keyboard
@@ -339,10 +365,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       if (isIOS) {
         _iosKeyboardWorkaroundTimer?.cancel();
         _iosKeyboardWorkaroundTimer = Timer(Duration(milliseconds: 100), () {
-          if (!mounted || gFFI.chatModel.inputNode.hasFocus) return;
+          if (!mounted ||
+              _showEdit ||
+              _openingSoftKeyboard ||
+              _mobileFocusNode.hasFocus ||
+              gFFI.chatModel.inputNode.hasFocus) return;
           _physicalFocusNode.unfocus();
           _iosKeyboardWorkaroundTimer = Timer(Duration(milliseconds: 50), () {
-            if (!mounted || gFFI.chatModel.inputNode.hasFocus) return;
+            if (!mounted ||
+                _showEdit ||
+                _openingSoftKeyboard ||
+                _mobileFocusNode.hasFocus ||
+                gFFI.chatModel.inputNode.hasFocus) return;
             // Do not steal focus back if another field/dialog took it
             // meanwhile. A FocusScopeNode is just the resting focus after
             // unfocus(), not a real input, so the refocus must still run.
@@ -357,12 +391,17 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         });
       }
     } else {
+      _openingSoftKeyboard = false;
       _showBar = false;
       _showGestureHelp = false;
       _iosKeyboardWorkaroundTimer?.cancel();
       _iosKeyboardWorkaroundTimer = null;
       _timer?.cancel();
+      if (_showEdit && !gFFI.chatModel.inputNode.hasFocus) {
+        _mobileFocusNode.requestFocus();
+      }
       _timer = Timer(kMobileDelaySoftKeyboardFocus, () {
+        if (!mounted || !_showEdit || gFFI.chatModel.inputNode.hasFocus) return;
         SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
             overlays: SystemUiOverlay.values);
         _mobileFocusNode.requestFocus();
@@ -731,41 +770,45 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   void _openKeyboardUnlocked() {
+    _timer?.cancel();
+    _iosKeyboardWorkaroundTimer?.cancel();
+    _iosKeyboardWorkaroundTimer = null;
+    _openingSoftKeyboard = true;
     inputModel.keyboardInputAllowed = true;
     gFFI.invokeMethod("enable_soft_keyboard", true);
-    // destroy first, so that our _value trick can work
     _value = initText;
-    _textController.text = _value;
+    _textController.value = TextEditingValue(
+      text: _value,
+      selection: TextSelection.collapsed(offset: _value.length),
+    );
     setState(() {
-      _showEdit = false;
+      _showEdit = true;
       _showBar = false;
       _showGestureHelp = false;
       _showMousePanel = false;
       _mousePanelSubPage = 0;
     });
-    _timer?.cancel();
-    _timer = Timer(kMobileDelaySoftKeyboard, () {
-      // show now, and sleep a while to requestFocus to
-      // make sure edit ready, so that keyboard won't show/hide/show/hide happen
-      setState(() {
-        _showEdit = true;
-        _showBar = false;
-        _showGestureHelp = false;
-        _showMousePanel = false;
-        _mousePanelSubPage = 0;
-      });
-      _timer?.cancel();
-      _timer = Timer(kMobileDelaySoftKeyboardFocus, () {
-        SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
-            overlays: SystemUiOverlay.values);
-        _mobileFocusNode.requestFocus();
-      });
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
+        overlays: SystemUiOverlay.values);
+    _mobileFocusNode.requestFocus();
+    SystemChannels.textInput.invokeMethod('TextInput.show');
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_showEdit) return;
+      _mobileFocusNode.requestFocus();
+      SystemChannels.textInput.invokeMethod('TextInput.show');
+    });
+    _timer = Timer(const Duration(milliseconds: 350), () {
+      _openingSoftKeyboard = false;
+      if (!mounted || !_showEdit) return;
+      _mobileFocusNode.requestFocus();
+      SystemChannels.textInput.invokeMethod('TextInput.show');
     });
   }
 
   Widget _bottomWidget() => const Offstage();
 
   void _hideSoftKeyboard() {
+    _openingSoftKeyboard = false;
     _timer?.cancel();
     _iosKeyboardWorkaroundTimer?.cancel();
     setState(() {
@@ -2376,6 +2419,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                           const SpellCheckConfiguration.disabled(),
                       autofocus: true,
                       focusNode: _mobileFocusNode,
+                      onTapOutside: (_) {},
                       maxLines: null,
                       controller: _textController,
                       // trick way to make backspace work always
