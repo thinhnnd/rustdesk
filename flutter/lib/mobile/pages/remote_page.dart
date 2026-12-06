@@ -11,6 +11,7 @@ import 'package:flutter_hbb/mobile/widgets/deskin_shortcut_dialog.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse_widgets.dart';
 import 'package:flutter_hbb/mobile/widgets/gesture_help.dart';
+import 'package:flutter_hbb/mobile/widgets/ios_soft_keyboard_utils.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_keyboard_visibility/flutter_keyboard_visibility.dart';
 import 'package:flutter_svg/svg.dart';
@@ -124,6 +125,15 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   final FocusNode _physicalFocusNode = FocusNode();
   var _showEdit = false; // use soft keyboard
   bool _openingSoftKeyboard = false;
+  final SoftKeySerialQueue _softKeyQueue = SoftKeySerialQueue();
+
+  void _enqueueSoftKey(Future<void> Function() action) {
+    _softKeyQueue.enqueue(
+      action,
+      shouldRun: () => mounted,
+      onError: (e) => debugPrint('Soft keyboard send error: $e'),
+    );
+  }
 
   Worker? _waylandKeyboardGateWorker;
   bool _waylandKeyboardGateInitialized = false;
@@ -435,24 +445,23 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     // Set the value to the old value and early return if is still composing. (1 && 2)
     // 1. The composing range is valid
     // 2. The new string is shorter than the composing range.
-    // Lưu ý: Không chặn khi đang gõ ký tự ASCII thuần (bàn phím tiếng Anh trên iPad gõ Telex/VNI cho Mac)
-    // Lưu ý: bypass chỉ áp dụng cho peer macOS (Telex/VNI trên iPad gõ cho
-    // bộ gõ tiếng Việt của Mac). Peer khác giữ nguyên hành vi giữ composing.
-    final isPureAscii = gFFI.ffiModel.pi.platform == kPeerPlatformMacOS &&
-        newStr.isNotEmpty &&
-        newStr.codeUnits.every((u) => u < 128) &&
-        subOldValue.codeUnits.every((u) => u < 128);
-    if (!isPureAscii && _textController.value.isComposingRangeValid) {
-      final composingLength = _textController.value.composing.end -
-          _textController.value.composing.start;
-      if (composingLength > newStr.length) {
-        _value = oldValue;
-        return;
-      }
+    if (shouldDeferIosSoftKeyboardComposing(
+      isPeerMacOS: gFFI.ffiModel.pi.platform == kPeerPlatformMacOS,
+      isComposingRangeValid: _textController.value.isComposingRangeValid,
+      composingLength: _textController.value.isComposingRangeValid
+          ? _textController.value.composing.end -
+              _textController.value.composing.start
+          : 0,
+      subOldValue: subOldValue,
+      newStr: newStr,
+    )) {
+      _value = oldValue;
+      return;
     }
 
     // Delete the different part in the old value.
-    for (i = 0; i < subOldValue.length - common; ++i) {
+    final deleteCount = subOldValue.length - common;
+    for (i = 0; i < deleteCount; ++i) {
       _sendSoftKeyBackspace();
     }
 
@@ -460,12 +469,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     if (newStr.isEmpty) {
       return;
     }
+    if (deleteCount > 0 && gFFI.ffiModel.pi.platform == kPeerPlatformMacOS) {
+      _enqueueSoftKey(() => Future.delayed(const Duration(milliseconds: 15)));
+    }
     if (newStr.codeUnits.every((u) => u < 128)) {
       for (int k = 0; k < newStr.length; ++k) {
         inputChar(newStr[k]);
       }
     } else if (newStr.length > 1) {
-      bind.sessionInputString(sessionId: sessionId, value: newStr);
+      _enqueueSoftKey(
+          () => bind.sessionInputString(sessionId: sessionId, value: newStr));
     } else {
       inputChar(newStr);
     }
@@ -536,15 +549,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   void _sendSoftKeyBackspace() {
     if (!inputModel.keyboardInputAllowed) return;
-    if (!_hasStickyMobileModifier &&
-        gFFI.ffiModel.pi.platform == kPeerPlatformMacOS) {
-      // Gửi mã phím phần cứng USB HID Backspace (0x002a -> kVK_Delete trên macOS)
-      // để bộ gõ tiếng Việt trên Mac xử lý xóa dấu/chữ chuẩn xác như bàn phím cứng
-      inputModel.newKeyboardMode('', 0x002a, true, false);
-      inputModel.newKeyboardMode('', 0x002a, false, false);
-      return;
-    }
-    inputModel.inputKey('VK_BACK');
+    final useMacUsbHid = !_hasStickyMobileModifier &&
+        gFFI.ffiModel.pi.platform == kPeerPlatformMacOS;
+    _enqueueSoftKey(() async {
+      if (useMacUsbHid) {
+        // Gửi mã phím phần cứng USB HID Backspace (0x002a -> kVK_Delete trên macOS)
+        // để bộ gõ tiếng Việt trên Mac xử lý xóa dấu/chữ chuẩn xác như bàn phím cứng
+        await inputModel.newKeyboardMode('', 0x002a, true, false);
+        await inputModel.newKeyboardMode('', 0x002a, false, false);
+      } else {
+        await inputModel.inputKey('VK_BACK');
+      }
+    });
   }
 
   bool _trySendAsciiUsbHidKey(String char) {
@@ -706,14 +722,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
     if (usbHid == null) return false;
 
-    if (needsShift) {
-      inputModel.newKeyboardMode('', 0x00e1, true, false);
-    }
-    inputModel.newKeyboardMode(char, usbHid, true, false);
-    inputModel.newKeyboardMode(char, usbHid, false, false);
-    if (needsShift) {
-      inputModel.newKeyboardMode('', 0x00e1, false, false);
-    }
+    final hid = usbHid;
+    final withShift = needsShift;
+    _enqueueSoftKey(() async {
+      if (withShift) {
+        await inputModel.newKeyboardMode('', 0x00e1, true, false);
+      }
+      await inputModel.newKeyboardMode(char, hid, true, false);
+      await inputModel.newKeyboardMode(char, hid, false, false);
+      if (withShift) {
+        await inputModel.newKeyboardMode('', 0x00e1, false, false);
+      }
+    });
     return true;
   }
 
@@ -724,12 +744,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     if (_trySendAsciiUsbHidKey(char)) {
       return;
     }
-    if (char == '\n') {
-      char = 'VK_RETURN';
-    } else if (char == ' ') {
-      char = 'VK_SPACE';
-    }
-    inputModel.inputKey(char);
+    final mappedChar = char == '\n'
+        ? 'VK_RETURN'
+        : char == ' '
+            ? 'VK_SPACE'
+            : char;
+    _enqueueSoftKey(() => inputModel.inputKey(mappedChar));
   }
 
   void openKeyboard() {
@@ -785,8 +805,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _timer = Timer(const Duration(milliseconds: 350), () {
       _openingSoftKeyboard = false;
       if (!mounted || !_showEdit) return;
-      _mobileFocusNode.requestFocus();
-      SystemChannels.textInput.invokeMethod('TextInput.show');
+      if (!_mobileFocusNode.hasFocus) {
+        _mobileFocusNode.requestFocus();
+        SystemChannels.textInput.invokeMethod('TextInput.show');
+      }
     });
   }
 

@@ -1238,10 +1238,10 @@ class InputModel {
   }
 
   /// Send Key Event
-  void newKeyboardMode(
+  Future<void> newKeyboardMode(
       String character, int usbHid, bool down, bool iosCapsLock) {
     final lockModes = _buildLockModes(iosCapsLock);
-    bind.sessionHandleFlutterKeyEvent(
+    return bind.sessionHandleFlutterKeyEvent(
         sessionId: sessionId,
         character: character,
         usbHid: usbHid,
@@ -1339,10 +1339,10 @@ class InputModel {
   /// Send key stroke event.
   /// [down] indicates the key's state(down or up).
   /// [press] indicates a click event(down and up).
-  void inputKey(String name, {bool? down, bool? press}) {
-    if (!keyboardPerm) return;
-    if (isViewCamera) return;
-    bind.sessionInputKey(
+  Future<void> inputKey(String name, {bool? down, bool? press}) {
+    if (!keyboardPerm) return Future.value();
+    if (isViewCamera) return Future.value();
+    return bind.sessionInputKey(
         sessionId: sessionId,
         name: name,
         down: down ?? false,
