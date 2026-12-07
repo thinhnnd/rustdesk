@@ -268,6 +268,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       trySyncClipboard();
+      // Hardware key-up events can be lost while the app is in the
+      // background (for example Cmd+Tab app switching). Reconcile so a
+      // stuck flag does not turn following input into shortcuts.
+      inputModel.reconcileStaleModifiers();
     } else if (state == AppLifecycleState.paused) {
       // Auto Lock Screen (DeskIn): lock the remote screen when the app is
       // hidden. Uses a dedicated local option so it does not arm the peer's
@@ -534,6 +538,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     if (!inputModel.keyboardInputAllowed) {
       return;
     }
+    // A modifier flag stuck from a lost hardware key-up would turn every
+    // character into a shortcut on the peer, silently dropping the input.
+    inputModel.reconcileStaleModifiers();
     if (isIOS) {
       _handleIOSSoftKeyboardInput(newValue);
     } else {
@@ -3357,11 +3364,14 @@ void sendPrompt(bool isMac, String key) {
   } else {
     gFFI.inputModel.ctrl = true;
   }
-  gFFI.inputModel.inputKey(key);
-  if (isMac) {
-    gFFI.inputModel.command = old;
-  } else {
-    gFFI.inputModel.ctrl = old;
+  try {
+    gFFI.inputModel.inputKey(key);
+  } finally {
+    if (isMac) {
+      gFFI.inputModel.command = old;
+    } else {
+      gFFI.inputModel.ctrl = old;
+    }
   }
 }
 
