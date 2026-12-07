@@ -157,4 +157,71 @@ void main() {
       expect(log, ['run-1']);
     });
   });
+
+  group('macOS USB HID soft key timing', () {
+    test('detects Telex and VNI Vietnamese transform characters', () {
+      for (final ch in [
+        'a',
+        'd',
+        'e',
+        'f',
+        'j',
+        'o',
+        'r',
+        's',
+        'w',
+        'x',
+        'z',
+        'S',
+        'W',
+        '0',
+        '1',
+        '9',
+      ]) {
+        expect(
+          isVietnameseImeTransformChar(ch),
+          isTrue,
+          reason: 'Expected $ch to be detected as transform char',
+        );
+      }
+
+      for (final ch in ['', 't', 'h', 'i', 'n', ' ', '.', '!', 'to']) {
+        expect(
+          isVietnameseImeTransformChar(ch),
+          isFalse,
+          reason: 'Expected "$ch" not to be detected as transform char',
+        );
+      }
+    });
+
+    test('gives longer hold and cooldown for Vietnamese IME transform keys', () {
+      final transform = macOsSoftKeyTimingForChar('s');
+      final normal = macOsSoftKeyTimingForChar('t');
+
+      expect(transform.keyHold.inMilliseconds, greaterThanOrEqualTo(50));
+      expect(
+        transform.postReleaseCooldown.inMilliseconds,
+        greaterThanOrEqualTo(20),
+      );
+      expect(transform.shiftSettle.inMilliseconds, greaterThan(0));
+
+      expect(normal.keyHold, lessThan(transform.keyHold));
+      expect(normal.postReleaseCooldown, lessThan(transform.postReleaseCooldown));
+      expect(normal.shiftSettle.inMilliseconds, greaterThan(0));
+    });
+
+    test('configures backspace and post-delete settle timings', () {
+      final backspace = macOsSoftKeyTimingForBackspace();
+      expect(backspace.shiftSettle, Duration.zero);
+      expect(backspace.keyHold.inMilliseconds, greaterThanOrEqualTo(40));
+      expect(
+        backspace.postReleaseCooldown.inMilliseconds,
+        greaterThanOrEqualTo(20),
+      );
+      expect(
+        kMacOsSoftKeyPostDeleteSettle.inMilliseconds,
+        greaterThanOrEqualTo(30),
+      );
+    });
+  });
 }

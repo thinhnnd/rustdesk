@@ -98,6 +98,19 @@ class _RawTouchGestureDetectorRegionState
 
   // Workaround tap down event when two fingers are used to scale(mobile)
   TapDownDetails? _lastTapDownDetails;
+  Offset? _lastTapDownRemotePos;
+  Future<void> _tapQueue = Future<void>.value();
+
+  Future<void> _enqueueTap(Future<void> Function() action) {
+    final next = _tapQueue.then((_) async {
+      if (!mounted) return;
+      await action();
+    }).catchError((Object e) {
+      debugPrint('Mobile tap send error: $e');
+    });
+    _tapQueue = next;
+    return next;
+  }
 
   PointerDeviceKind? lastDeviceKind;
 
@@ -269,6 +282,10 @@ class _RawTouchGestureDetectorRegionState
       _lastPosOfDoubleTapDown = d.localPosition;
       // Desktop or mobile "Touch mode"
       _lastTapDownDetails = d;
+      _lastTapDownRemotePos =
+          ffi.cursorModel.shouldBlock(d.localPosition.dx, d.localPosition.dy)
+              ? null
+              : ffi.cursorModel.getRemotePosInRect(d.localPosition);
       _touchModeDownTimeMs = DateTime.now().millisecondsSinceEpoch;
       _touchModeDownLocalPos = d.localPosition;
       _longPressTriggeredRightClick = false;
@@ -282,6 +299,7 @@ class _RawTouchGestureDetectorRegionState
         });
       }
     } else {
+      _lastTapDownRemotePos = null;
       _lastTapDownPositionForMouseMode = d.localPosition;
       _shortPressDragHintTimer?.cancel();
     }
@@ -291,6 +309,9 @@ class _RawTouchGestureDetectorRegionState
     _shortPressDragHintTimer?.cancel();
     final TapDownDetails? lastTapDownDetails = _lastTapDownDetails;
     _lastTapDownDetails = null;
+    final Offset? lastTapDownRemotePos = _lastTapDownRemotePos;
+    _lastTapDownRemotePos = null;
+    final bool touchModePanStarted = _touchModePanStarted;
     if (isNotTouchBasedDevice()) {
       return;
     }
@@ -299,16 +320,25 @@ class _RawTouchGestureDetectorRegionState
       return;
     }
     if (handleTouch) {
-      final isMoved =
-          await ffi.cursorModel.move(d.localPosition.dx, d.localPosition.dy);
-      if (isMoved) {
-        // If pan already handled 'down', don't send it again.
-        if (lastTapDownDetails != null && !_touchModePanStarted) {
-          await inputModel.tapDown(MouseButtons.left);
-          await Future.delayed(const Duration(milliseconds: 35));
+      await _enqueueTap(() async {
+        var isMoved =
+            await ffi.cursorModel.move(d.localPosition.dx, d.localPosition.dy);
+        if (!isMoved &&
+            lastTapDownRemotePos != null &&
+            !ffi.cursorModel
+                .shouldBlock(d.localPosition.dx, d.localPosition.dy)) {
+          isMoved =
+              await ffi.cursorModel.moveToRemotePos(lastTapDownRemotePos);
         }
-        await inputModel.tapUp(MouseButtons.left);
-      }
+        if (isMoved) {
+          // If pan already handled 'down', don't send it again.
+          if (lastTapDownDetails != null && !touchModePanStarted) {
+            await inputModel.tapDown(MouseButtons.left);
+            await Future.delayed(const Duration(milliseconds: 35));
+          }
+          await inputModel.tapUp(MouseButtons.left);
+        }
+      });
     }
   }
 
@@ -328,10 +358,12 @@ class _RawTouchGestureDetectorRegionState
         return;
       }
       // Mobile, "Mouse mode"
-      await ffi.cursorModel.syncCursorPosition();
-      await inputModel.tapDown(MouseButtons.left);
-      await Future.delayed(const Duration(milliseconds: 35));
-      await inputModel.tapUp(MouseButtons.left);
+      await _enqueueTap(() async {
+        await ffi.cursorModel.syncCursorPosition();
+        await inputModel.tapDown(MouseButtons.left);
+        await Future.delayed(const Duration(milliseconds: 35));
+        await inputModel.tapUp(MouseButtons.left);
+      });
     }
   }
 
@@ -897,13 +929,14 @@ class _RawTouchGestureDetectorRegionState
           ..onTapUp = onTapUp
           ..onTap = onTap;
       }),
-      DoubleTapGestureRecognizer:
-          GestureRecognizerFactoryWithHandlers<DoubleTapGestureRecognizer>(
-              () => DoubleTapGestureRecognizer(), (instance) {
-        instance
-          ..onDoubleTapDown = onDoubleTapDown
-          ..onDoubleTap = onDoubleTap;
-      }),
+      if (!isMobile)
+        DoubleTapGestureRecognizer:
+            GestureRecognizerFactoryWithHandlers<DoubleTapGestureRecognizer>(
+                () => DoubleTapGestureRecognizer(), (instance) {
+          instance
+            ..onDoubleTapDown = onDoubleTapDown
+            ..onDoubleTap = onDoubleTap;
+        }),
       LongPressGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
               () => LongPressGestureRecognizer(

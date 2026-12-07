@@ -3413,6 +3413,20 @@ class CursorModel with ChangeNotifier {
     return true;
   }
 
+  /// Moves the remote cursor to a previously snapshotted remote display position.
+  Future<bool> moveToRemotePos(Offset remotePos) async {
+    final rect = parent.target?.ffiModel.rect;
+    if (rect != null && !isPointInRect(remotePos, rect)) {
+      return false;
+    }
+    _lastIsBlocked = false;
+    _x = remotePos.dx;
+    _y = remotePos.dy;
+    notifyListeners();
+    await parent.target?.inputModel.moveMouse(_x, _y);
+    return true;
+  }
+
   Future<void> syncCursorPosition() async {
     await parent.target?.inputModel.moveMouse(_x, _y);
   }

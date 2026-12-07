@@ -470,7 +470,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       return;
     }
     if (deleteCount > 0 && gFFI.ffiModel.pi.platform == kPeerPlatformMacOS) {
-      _enqueueSoftKey(() => Future.delayed(const Duration(milliseconds: 15)));
+      _enqueueSoftKey(() => Future.delayed(kMacOsSoftKeyPostDeleteSettle));
     }
     if (newStr.codeUnits.every((u) => u < 128)) {
       for (int k = 0; k < newStr.length; ++k) {
@@ -554,9 +554,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _enqueueSoftKey(() async {
       if (useMacUsbHid) {
         // Gửi mã phím phần cứng USB HID Backspace (0x002a -> kVK_Delete trên macOS)
-        // để bộ gõ tiếng Việt trên Mac xử lý xóa dấu/chữ chuẩn xác như bàn phím cứng
+        // với nhịp giữ/nhả tự nhiên để UVieMac và Electron không bị đè buffer
+        final timing = macOsSoftKeyTimingForBackspace();
         await inputModel.newKeyboardMode('', 0x002a, true, false);
+        await Future.delayed(timing.keyHold);
         await inputModel.newKeyboardMode('', 0x002a, false, false);
+        await Future.delayed(timing.postReleaseCooldown);
       } else {
         await inputModel.inputKey('VK_BACK');
       }
@@ -724,15 +727,20 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
     final hid = usbHid;
     final withShift = needsShift;
+    final timing = macOsSoftKeyTimingForChar(char);
     _enqueueSoftKey(() async {
       if (withShift) {
         await inputModel.newKeyboardMode('', 0x00e1, true, false);
+        await Future.delayed(timing.shiftSettle);
       }
       await inputModel.newKeyboardMode(char, hid, true, false);
+      await Future.delayed(timing.keyHold);
       await inputModel.newKeyboardMode(char, hid, false, false);
       if (withShift) {
+        await Future.delayed(timing.shiftSettle);
         await inputModel.newKeyboardMode('', 0x00e1, false, false);
       }
+      await Future.delayed(timing.postReleaseCooldown);
     });
     return true;
   }
@@ -2205,7 +2213,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 color: kColorCanvas,
                 child: isWebDesktop
                     ? getBodyForDesktopWithListener()
-                    : OrientationBuilder(builder: (ctx, orientation) {
+                    : Builder(builder: (ctx) {
+                        final orientation = MediaQuery.of(ctx).orientation;
                         if (_currentOrientation != orientation) {
                           _currentOrientation = orientation;
                           _orientationResetTimer?.cancel();
@@ -2696,6 +2705,7 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
             : const Color(0xFF2C313C),
         borderRadius: BorderRadius.circular(7.0),
         child: InkWell(
+          canRequestFocus: false,
           borderRadius: BorderRadius.circular(7.0),
           onTap: () {
             HapticFeedback.selectionClick();

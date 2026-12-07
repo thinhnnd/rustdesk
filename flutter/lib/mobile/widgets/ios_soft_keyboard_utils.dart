@@ -1,5 +1,74 @@
 import 'dart:async';
 
+/// Pause after deleting composing characters on macOS before typing replacements.
+const Duration kMacOsSoftKeyPostDeleteSettle = Duration(milliseconds: 35);
+
+/// Per-keystroke hold and settle durations when emulating macOS USB HID keys.
+class MacOsSoftKeyTiming {
+  final Duration shiftSettle;
+  final Duration keyHold;
+  final Duration postReleaseCooldown;
+
+  const MacOsSoftKeyTiming({
+    required this.shiftSettle,
+    required this.keyHold,
+    required this.postReleaseCooldown,
+  });
+}
+
+const Set<String> _kVietnameseImeTransformLetters = {
+  'a',
+  'd',
+  'e',
+  'f',
+  'j',
+  'o',
+  'r',
+  's',
+  'w',
+  'x',
+  'z',
+};
+
+/// Returns true for single ASCII Telex/VNI transform keys (tone, diacritic, undo)
+/// where macOS Vietnamese IMEs (such as UVieMac) inject replacement keystrokes.
+bool isVietnameseImeTransformChar(String char) {
+  if (char.length != 1) {
+    return false;
+  }
+  final lower = char.toLowerCase();
+  final code = lower.codeUnitAt(0);
+  if (code >= 48 && code <= 57) {
+    return true;
+  }
+  return _kVietnameseImeTransformLetters.contains(lower);
+}
+
+/// Returns USB HID keystroke timing tuned for macOS Vietnamese IMEs and Electron apps.
+MacOsSoftKeyTiming macOsSoftKeyTimingForChar(String char) {
+  if (isVietnameseImeTransformChar(char)) {
+    return const MacOsSoftKeyTiming(
+      shiftSettle: Duration(milliseconds: 18),
+      keyHold: Duration(milliseconds: 55),
+      postReleaseCooldown: Duration(milliseconds: 25),
+    );
+  }
+  return const MacOsSoftKeyTiming(
+    shiftSettle: Duration(milliseconds: 18),
+    keyHold: Duration(milliseconds: 25),
+    postReleaseCooldown: Duration(milliseconds: 15),
+  );
+}
+
+/// Returns USB HID Backspace timing for macOS peers.
+MacOsSoftKeyTiming macOsSoftKeyTimingForBackspace() {
+  return const MacOsSoftKeyTiming(
+    shiftSettle: Duration.zero,
+    keyHold: Duration(milliseconds: 45),
+    postReleaseCooldown: Duration(milliseconds: 25),
+  );
+}
+
 /// Determines whether iOS soft keyboard input should wait for an ongoing IME
 /// composition instead of immediately flushing diffed keystrokes to the peer.
 bool shouldDeferIosSoftKeyboardComposing({
