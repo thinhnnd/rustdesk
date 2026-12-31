@@ -146,7 +146,7 @@ class _FloatingWheelState extends State<FloatingWheel> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _resetPosition();
+      if (mounted) _resetPosition();
     });
   }
 
@@ -444,6 +444,7 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       final currentOrientation = MediaQuery.of(context).orientation;
       _previousOrientation = currentOrientation;
       _resetPosition(currentOrientation);
@@ -554,7 +555,6 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
   void _restorePosition(Orientation ori) {
     final ps = bind.getLocalFlutterOption(k: _getPositionKey(ori));
     final pos = _loadPositionFromString(ps);
-    final size = MediaQuery.of(context).size;
     if (pos == null) {
       final size = _getSafeAreaSize(context);
       _position = Offset(_getOffsetX(size.width),
@@ -894,6 +894,7 @@ class _VirtualJoystickState extends State<VirtualJoystick> {
     super.initState();
     widget.cursorModel.blockEvents = false;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       _lastScreenSize = MediaQuery.of(context).size;
       _resetPosition();
     });
@@ -1002,6 +1003,16 @@ class _VirtualJoystickState extends State<VirtualJoystick> {
           // 4. Critical step: On pan end, cancel all timers.
           //    If it was a flick, this cancels the drag detection before it fires.
           //    If it was a drag, this stops the continuous movement.
+          _stopSendEventTimer();
+        },
+        onPanCancel: () {
+          if (_isPressed) {
+            setState(() {
+              _offset = Offset.zero;
+              _isPressed = false;
+            });
+          }
+          widget.cursorModel.blockEvents = false;
           _stopSendEventTimer();
         },
         child: CustomPaint(

@@ -4,10 +4,12 @@ import 'dart:math';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common/gold_theme.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/mobile/widgets/deskin_shortcut_dialog.dart';
+import 'package:flutter_hbb/mobile/widgets/deskin_sheets.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse_widgets.dart';
 import 'package:flutter_hbb/mobile/widgets/gesture_help.dart';
@@ -96,7 +98,6 @@ const String _kAutoLockOnPauseOption = 'deskin-auto-lock-on-pause';
 class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Timer? _timer;
   bool _showBar = false;
-  bool _showGestureHelp = false;
   bool _showMousePanel = false;
   int _mousePanelSubPage = 0; // 0: main, 1: mouse settings
   bool _showOperationGuideOverlay = false;
@@ -107,6 +108,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   bool _isDraggingBar = false;
   Offset _lastBarDragGlobalPos = Offset.zero;
   Timer? _capsuleHoldTimer;
+  Timer? _capsuleAutoDimTimer;
+  bool _capsuleDimmed = false;
   int? _capsuleActivePointer;
   Offset _capsuleDownGlobalPos = Offset.zero;
   bool _capsuleDownIsLeftHalf = false;
@@ -125,7 +128,39 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   final FocusNode _physicalFocusNode = FocusNode();
   var _showEdit = false; // use soft keyboard
   bool _openingSoftKeyboard = false;
+  bool _isResettingSoftKeyboard = false;
+  bool _macOsMapModeReady = true;
   final SoftKeySerialQueue _softKeyQueue = SoftKeySerialQueue();
+
+  void _resetSoftKeyboardBuffer() {
+    _isResettingSoftKeyboard = true;
+    _value = initText;
+    _textController.value = TextEditingValue(
+      text: _value,
+      selection: TextSelection.collapsed(offset: _value.length),
+    );
+    _isResettingSoftKeyboard = false;
+  }
+
+  Future<void> _ensureMacOsKeyboardModeForIos() async {
+    if (!isIOS) return;
+    if (gFFI.ffiModel.pi.platform != kPeerPlatformMacOS) {
+      _macOsMapModeReady = false;
+      return;
+    }
+    final mapSupported = bind.sessionIsKeyboardModeSupported(
+        sessionId: sessionId, mode: kKeyMapMode);
+    if (!mapSupported) {
+      _macOsMapModeReady = false;
+      return;
+    }
+    _macOsMapModeReady = true;
+    final current = await bind.sessionGetKeyboardMode(sessionId: sessionId);
+    if (current != kKeyMapMode) {
+      await bind.sessionSetKeyboardMode(
+          sessionId: sessionId, value: kKeyMapMode);
+    }
+  }
 
   void _enqueueSoftKey(Future<void> Function() action) {
     _softKeyQueue.enqueue(
@@ -215,52 +250,50 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _waylandKeyboardGateWorker = ever(gFFI.ffiModel.pi.isSet, (bool isSet) {
       if (isSet) {
         _initWaylandKeyboardGateIfNeeded();
+        unawaited(_ensureMacOsKeyboardModeForIos());
       }
     });
     if (gFFI.ffiModel.pi.isSet.value) {
       _initWaylandKeyboardGateIfNeeded();
+      unawaited(_ensureMacOsKeyboardModeForIos());
     }
   }
 
   @override
-  Future<void> dispose() async {
+  void dispose() {
     HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
     WidgetsBinding.instance.removeObserver(this);
-    // Close the session up-front. `gFFI.close()` below only calls `sessionClose`
-    // after several awaits (canvas save, image update, the `enable_soft_keyboard`
-    // platform call), so if the app is backgrounded while this page is disposing,
-    // dispose can be suspended before reaching it and the connection is never torn
-    // down. The reconnect then re-attaches to the leaked session and is stuck on
-    // "Connecting...". Dispatching it here makes teardown happen synchronously on
-    // pop; the `sessionClose` in `gFFI.close()` becomes a no-op once removed.
+    _timer?.cancel();
+    _capsuleHoldTimer?.cancel();
+    _capsuleAutoDimTimer?.cancel();
+    _iosKeyboardWorkaroundTimer?.cancel();
+    _orientationResetTimer?.cancel();
+    _mobileFocusNode.removeListener(_onMobileFocusChanged);
+    _mobileFocusNode.dispose();
+    _physicalFocusNode.dispose();
+    _textController.dispose();
+    _waylandKeyboardGateWorker?.dispose();
+    final sub = keyboardSubscription;
     unawaited(bind.sessionClose(sessionId: sessionId));
-    // https://github.com/flutter/flutter/issues/64935
     super.dispose();
+    unawaited(_teardownSessionAsync(sub));
+  }
+
+  Future<void> _teardownSessionAsync(StreamSubscription<bool> sub) async {
     gFFI.dialogManager.hideMobileActionsOverlay(store: false);
     gFFI.inputModel.listenToMouse(false);
     gFFI.imageModel.disposeImage();
     gFFI.cursorModel.disposeImages();
     await gFFI.invokeMethod("enable_soft_keyboard", true);
-    _mobileFocusNode.removeListener(_onMobileFocusChanged);
-    _mobileFocusNode.dispose();
-    _physicalFocusNode.dispose();
     clearWaylandKeyboardPromptSuppressedForConnection(sessionId.toString());
-    _waylandKeyboardGateWorker?.dispose();
     inputModel.keyboardInputAllowed = true;
     await gFFI.close();
-    _timer?.cancel();
-    _capsuleHoldTimer?.cancel();
-    _iosKeyboardWorkaroundTimer?.cancel();
-    _orientationResetTimer?.cancel();
     gFFI.dialogManager.dismissAll();
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
         overlays: SystemUiOverlay.values);
     WakelockManager.disable(_uniqueKey);
-    await keyboardSubscription.cancel();
+    await sub.cancel();
     removeSharedStates(widget.id);
-    // `on_voice_call_closed` should be called when the connection is ended.
-    // The inner logic of `on_voice_call_closed` will check if the voice call is active.
-    // Only one client is considered here for now.
     gFFI.chatModel.onVoiceCallClosed("End connection");
   }
 
@@ -403,7 +436,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     } else {
       _openingSoftKeyboard = false;
       _showBar = false;
-      _showGestureHelp = false;
       _iosKeyboardWorkaroundTimer?.cancel();
       _iosKeyboardWorkaroundTimer = null;
       _timer?.cancel();
@@ -422,29 +454,29 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   void _handleIOSSoftKeyboardInput(String newValue) {
-    var oldValue = _value;
-    _value = newValue;
-    var i = newValue.length - 1;
-    for (; i >= 0 && newValue[i] != '1'; --i) {}
-    var j = oldValue.length - 1;
-    for (; j >= 0 && oldValue[j] != '1'; --j) {}
-    if (i < j) j = i;
-    var subNewValue = newValue.substring(j + 1);
-    var subOldValue = oldValue.substring(j + 1);
-
-    // get common prefix of subNewValue and subOldValue
-    var common = 0;
-    for (;
-        common < subOldValue.length &&
-            common < subNewValue.length &&
-            subNewValue[common] == subOldValue[common];
-        ++common) {}
-
-    // get newStr from subNewValue
-    var newStr = "";
-    if (subNewValue.length > common) {
-      newStr = subNewValue.substring(common);
+    if (_isResettingSoftKeyboard) {
+      return;
     }
+    var oldValue = _value;
+    // If iOS placed the caret at index 0 and inserted a character before the
+    // sentinel buffer, isolate the inserted prefix and reset the sentinel.
+    if (_textController.selection.isValid &&
+        _textController.selection.baseOffset == 0 &&
+        oldValue.isNotEmpty &&
+        newValue.length == oldValue.length + 1 &&
+        newValue.endsWith(oldValue)) {
+      final inserted = newValue.substring(0, newValue.length - oldValue.length);
+      _resetSoftKeyboardBuffer();
+      oldValue = _value;
+      newValue = '$_value$inserted';
+    }
+    _value = newValue;
+
+    final diff = diffSoftKeyboardText(oldValue, newValue);
+    final deleteCount = diff.deleteCount;
+    final newStr = diff.insertedText;
+    final common = oldValue.length - deleteCount;
+    final subOldValue = oldValue.substring(common);
 
     // Set the value to the old value and early return if is still composing. (1 && 2)
     // 1. The composing range is valid
@@ -464,13 +496,15 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     }
 
     // Delete the different part in the old value.
-    final deleteCount = subOldValue.length - common;
-    for (i = 0; i < deleteCount; ++i) {
+    for (var i = 0; i < deleteCount; ++i) {
       _sendSoftKeyBackspace();
     }
 
     // Input the new string.
     if (newStr.isEmpty) {
+      if (_value.length < 256 || _value.length > 4096) {
+        _resetSoftKeyboardBuffer();
+      }
       return;
     }
     if (deleteCount > 0 && gFFI.ffiModel.pi.platform == kPeerPlatformMacOS) {
@@ -480,11 +514,17 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       for (int k = 0; k < newStr.length; ++k) {
         inputChar(newStr[k]);
       }
-    } else if (newStr.length > 1) {
+    } else {
       _enqueueSoftKey(
           () => bind.sessionInputString(sessionId: sessionId, value: newStr));
-    } else {
-      inputChar(newStr);
+    }
+    // Keep the sentinel buffer healthy during long typing sessions.
+    if (_value.length < 256 || _value.length > 4096) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _showEdit && !_isResettingSoftKeyboard) {
+          _resetSoftKeyboardBuffer();
+        }
+      });
     }
   }
 
@@ -535,6 +575,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   // handle mobile virtual keyboard
   void handleSoftKeyboardInput(String newValue) {
+    if (_isResettingSoftKeyboard) {
+      return;
+    }
     if (!inputModel.keyboardInputAllowed) {
       return;
     }
@@ -560,9 +603,19 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         gFFI.ffiModel.pi.platform == kPeerPlatformMacOS;
     _enqueueSoftKey(() async {
       if (useMacUsbHid) {
-        // Gửi mã phím phần cứng USB HID Backspace (0x002a -> kVK_Delete trên macOS)
-        // với nhịp giữ/nhả tự nhiên để UVieMac và Electron không bị đè buffer
-        final timing = macOsSoftKeyTimingForBackspace();
+        // Send hardware USB HID Backspace (0x002a -> kVK_Delete on macOS)
+        // with pacing so UVieMac and Electron do not drop buffer updates.
+        final pacingEnabled = shouldUseMacOsImePacing(
+          isPeerMacOS: gFFI.ffiModel.pi.platform == kPeerPlatformMacOS,
+          optionValue: bind.mainGetLocalOption(key: kOptionMacOsImePacing),
+        );
+        final timing = pacingEnabled
+            ? macOsSoftKeyTimingForBackspace()
+            : const MacOsSoftKeyTiming(
+                shiftSettle: Duration.zero,
+                keyHold: Duration(milliseconds: 8),
+                postReleaseCooldown: Duration(milliseconds: 4),
+              );
         await inputModel.newKeyboardMode('', 0x002a, true, false);
         await Future.delayed(timing.keyHold);
         await inputModel.newKeyboardMode('', 0x002a, false, false);
@@ -575,10 +628,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   bool _trySendAsciiUsbHidKey(String char) {
     // HID keycodes are only correct for the US layout and only needed for
-    // macOS peers (Vietnamese IME). Other platforms/peers keep the legacy
-    // character-based inputKey path.
+    // macOS peers (Vietnamese IME). Requires map keyboard mode because legacy
+    // mode drops USB HID key events on iOS.
     if (char.length != 1 ||
         _hasStickyMobileModifier ||
+        !_macOsMapModeReady ||
         gFFI.ffiModel.pi.platform != kPeerPlatformMacOS) {
       return false;
     }
@@ -734,14 +788,26 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
     final hid = usbHid;
     final withShift = needsShift;
-    final timing = macOsSoftKeyTimingForChar(char);
+    final pacingEnabled = shouldUseMacOsImePacing(
+      isPeerMacOS: gFFI.ffiModel.pi.platform == kPeerPlatformMacOS,
+      optionValue: bind.mainGetLocalOption(key: kOptionMacOsImePacing),
+    );
+    final timing = pacingEnabled
+        ? macOsSoftKeyTimingForChar(char)
+        : const MacOsSoftKeyTiming(
+            shiftSettle: Duration(milliseconds: 4),
+            keyHold: Duration(milliseconds: 8),
+            postReleaseCooldown: Duration(milliseconds: 4),
+          );
     _enqueueSoftKey(() async {
       if (withShift) {
         await inputModel.newKeyboardMode('', 0x00e1, true, false);
         await Future.delayed(timing.shiftSettle);
       }
       await inputModel.newKeyboardMode(char, hid, true, false);
-      await Future.delayed(timing.keyHold);
+      if (pacingEnabled) {
+        await Future.delayed(timing.keyHold);
+      }
       await inputModel.newKeyboardMode(char, hid, false, false);
       if (withShift) {
         await Future.delayed(timing.shiftSettle);
@@ -796,20 +862,29 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _openingSoftKeyboard = true;
     inputModel.keyboardInputAllowed = true;
     gFFI.invokeMethod("enable_soft_keyboard", true);
-    _value = initText;
-    _textController.value = TextEditingValue(
-      text: _value,
-      selection: TextSelection.collapsed(offset: _value.length),
-    );
+    _resetSoftKeyboardBuffer();
     setState(() {
       _showEdit = true;
       _showBar = false;
-      _showGestureHelp = false;
       _showMousePanel = false;
       _mousePanelSubPage = 0;
     });
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
         overlays: SystemUiOverlay.values);
+    // Keep the cursor visible above the opened soft keyboard on 6.3"+ screens.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final cursorPos = gFFI.cursorModel.offset;
+      final canvas = gFFI.canvasModel;
+      final remotePt = Offset(
+        (cursorPos.dx - canvas.x) / canvas.scale,
+        (cursorPos.dy - canvas.y) / canvas.scale,
+      );
+      final kbH = MediaQuery.of(context).viewInsets.bottom;
+      if (kbH > 0) {
+        canvas.ensureRemotePointVisibleForKeyboard(remotePt, kbH);
+      }
+    });
     _mobileFocusNode.requestFocus();
     SystemChannels.textInput.invokeMethod('TextInput.show');
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -836,7 +911,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     setState(() {
       _showEdit = false;
       _showBar = false;
-      _showGestureHelp = false;
       _showMousePanel = false;
       _mousePanelSubPage = 0;
     });
@@ -848,10 +922,15 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _physicalFocusNode.requestFocus();
   }
 
-  /// 1. Viên thuốc nổi (Capsule Pill):
-  /// - Mặc định nằm ở góc dưới bên phải, ấn giữ (long-press) để di chuyển tự do.
-  /// - Nửa trái mở bàn phím ảo, nửa phải mở thanh công cụ ở giữa.
-  /// - Tự động ẩn khi bàn phím ảo đang mở hoặc khi thanh công cụ đang mở.
+  void _scheduleCapsuleAutoDim() {
+    _capsuleAutoDimTimer?.cancel();
+    _capsuleAutoDimTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted && !_capsuleIsPressing && !_isDraggingBar) {
+        setState(() => _capsuleDimmed = true);
+      }
+    });
+  }
+
   Widget _buildDeskInCapsulePill(bool keyboardIsVisible) {
     final ffiModel = Provider.of<FfiModel>(context);
     if (isWebDesktop ||
@@ -874,161 +953,199 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     final double effectiveBottom = _floatingBarBottom
         .clamp(minBottom, max(minBottom, maxBottom))
         .toDouble();
+    final bool isRecording = gFFI.recordingModel.start;
 
-    return Positioned(
+    return AnimatedPositioned(
+      duration: _isDraggingBar
+          ? Duration.zero
+          : const Duration(milliseconds: 180),
+      curve: Curves.easeOutCubic,
       right: effectiveRight,
       bottom: effectiveBottom,
-      child: Listener(
-        behavior: HitTestBehavior.opaque,
-        onPointerDown: (event) {
-          if (_capsuleActivePointer != null) return;
-          _capsuleActivePointer = event.pointer;
-          _capsuleDownGlobalPos = event.position;
-          _lastBarDragGlobalPos = event.position;
-          // Nửa trái (~44px đầu) là nút mở bàn phím, nửa phải là nút mở thanh công cụ
-          _capsuleDownIsLeftHalf = event.localPosition.dx < 44.0;
-          setState(() {
-            _capsuleIsPressing = true;
-            _floatingBarRight = effectiveRight;
-            _floatingBarBottom = effectiveBottom;
-          });
-          _capsuleHoldTimer?.cancel();
-          _capsuleHoldTimer = Timer(const Duration(milliseconds: 240), () {
-            if (!mounted || _capsuleActivePointer != event.pointer) return;
-            HapticFeedback.mediumImpact();
+      child: AnimatedOpacity(
+        opacity: _capsuleDimmed && !_isDraggingBar && !_capsuleIsPressing
+            ? 0.55
+            : 1.0,
+        duration: const Duration(milliseconds: 180),
+        child: Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (event) {
+            if (_capsuleActivePointer != null) return;
+            _capsuleAutoDimTimer?.cancel();
+            _capsuleActivePointer = event.pointer;
+            _capsuleDownGlobalPos = event.position;
+            _lastBarDragGlobalPos = event.position;
+            _capsuleDownIsLeftHalf = event.localPosition.dx < 44.0;
             setState(() {
-              _isDraggingBar = true;
+              _capsuleIsPressing = true;
+              _capsuleDimmed = false;
+              _floatingBarRight = effectiveRight;
+              _floatingBarBottom = effectiveBottom;
             });
-          });
-        },
-        onPointerMove: (event) {
-          if (event.pointer != _capsuleActivePointer) return;
-          if (!_isDraggingBar) {
-            final movedDist = (event.position - _capsuleDownGlobalPos).distance;
-            if (movedDist > 8.0) {
-              _capsuleHoldTimer?.cancel();
+            _capsuleHoldTimer?.cancel();
+            _capsuleHoldTimer = Timer(const Duration(milliseconds: 240), () {
+              if (!mounted || _capsuleActivePointer != event.pointer) return;
               HapticFeedback.mediumImpact();
               setState(() {
                 _isDraggingBar = true;
               });
-            } else {
-              return;
+            });
+          },
+          onPointerMove: (event) {
+            if (event.pointer != _capsuleActivePointer) return;
+            if (!_isDraggingBar) {
+              final movedDist = (event.position - _capsuleDownGlobalPos).distance;
+              if (movedDist > 8.0) {
+                _capsuleHoldTimer?.cancel();
+                HapticFeedback.mediumImpact();
+                setState(() {
+                  _isDraggingBar = true;
+                });
+              } else {
+                return;
+              }
             }
-          }
-          final delta = event.position - _lastBarDragGlobalPos;
-          _lastBarDragGlobalPos = event.position;
-          setState(() {
-            _floatingBarRight =
-                (_floatingBarRight - delta.dx).clamp(12.0, maxRight).toDouble();
-            _floatingBarBottom = (_floatingBarBottom - delta.dy)
-                .clamp(minBottom, max(minBottom, maxBottom))
-                .toDouble();
-          });
-        },
-        onPointerUp: (event) {
-          if (event.pointer != _capsuleActivePointer) return;
-          _capsuleHoldTimer?.cancel();
-          final wasDragging = _isDraggingBar;
-          final tapLeft = _capsuleDownIsLeftHalf;
-          _capsuleActivePointer = null;
+            final delta = event.position - _lastBarDragGlobalPos;
+            _lastBarDragGlobalPos = event.position;
+            setState(() {
+              _floatingBarRight =
+                  (_floatingBarRight - delta.dx).clamp(12.0, maxRight).toDouble();
+              _floatingBarBottom = (_floatingBarBottom - delta.dy)
+                  .clamp(minBottom, max(minBottom, maxBottom))
+                  .toDouble();
+            });
+          },
+          onPointerUp: (event) {
+            if (event.pointer != _capsuleActivePointer) return;
+            _capsuleHoldTimer?.cancel();
+            final wasDragging = _isDraggingBar;
+            final tapLeft = _capsuleDownIsLeftHalf;
+            _capsuleActivePointer = null;
           setState(() {
             _isDraggingBar = false;
             _capsuleIsPressing = false;
           });
+          if (wasDragging) {
+            final centerX = screenWidth - _floatingBarRight - 48.0;
+            final snappedRight = centerX < screenWidth / 2 ? maxRight : 12.0;
+            setState(() {
+              _floatingBarRight = snappedRight;
+            });
+          }
+          _scheduleCapsuleAutoDim();
           HapticFeedback.selectionClick();
-          if (!wasDragging) {
-            if (tapLeft) {
-              openKeyboard();
-            } else {
-              setState(() => _showBar = true);
+            if (!wasDragging) {
+              if (tapLeft) {
+                openKeyboard();
+              } else {
+                setState(() => _showBar = true);
+              }
             }
-          }
-        },
-        onPointerCancel: (event) {
-          if (event.pointer != _capsuleActivePointer) return;
-          _capsuleHoldTimer?.cancel();
-          _capsuleActivePointer = null;
-          setState(() {
-            _isDraggingBar = false;
-            _capsuleIsPressing = false;
-          });
-        },
-        child: AnimatedScale(
-          scale: _isDraggingBar ? 1.10 : (_capsuleIsPressing ? 0.96 : 1.0),
-          duration: const Duration(milliseconds: 130),
-          child: Container(
-            decoration: BoxDecoration(
-              color: Colors.white.withOpacity(0.95),
-              borderRadius: BorderRadius.circular(22),
-              border: Border.all(
-                color: _isDraggingBar
-                    ? const Color(0xFF2F80ED)
-                    : const Color(0xFFCBD5E1),
-                width: _isDraggingBar ? 2.0 : 1.2,
+          },
+          onPointerCancel: (event) {
+            if (event.pointer != _capsuleActivePointer) return;
+            _capsuleHoldTimer?.cancel();
+            _capsuleActivePointer = null;
+            setState(() {
+              _isDraggingBar = false;
+              _capsuleIsPressing = false;
+            });
+            _scheduleCapsuleAutoDim();
+          },
+          child: AnimatedScale(
+            scale: _isDraggingBar ? 1.08 : (_capsuleIsPressing ? 0.96 : 1.0),
+            duration: const Duration(milliseconds: 130),
+            child: Container(
+              decoration: BoxDecoration(
+                color: const Color(0xF2161920),
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(
+                  color: _isDraggingBar
+                      ? GoldTheme.goldPrimary
+                      : (_capsuleIsPressing
+                          ? GoldTheme.goldPrimary.withOpacity(0.7)
+                          : const Color(0xFF3A4152)),
+                  width: _isDraggingBar ? 1.8 : 1.1,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withOpacity(_isDraggingBar ? 0.45 : 0.32),
+                    blurRadius: _isDraggingBar ? 16 : 12,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
               ),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withOpacity(_isDraggingBar ? 0.45 : 0.34),
-                  blurRadius: _isDraggingBar ? 16 : 12,
-                  offset: const Offset(0, 4),
-                ),
-              ],
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                // Nửa trái: Mở bàn phím (Nền trắng đồng nhất, chỉ nháy nhẹ khi đang bấm)
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: (_capsuleIsPressing &&
-                            !_isDraggingBar &&
-                            _capsuleDownIsLeftHalf)
-                        ? const Color(0xFFE2E8F0)
-                        : Colors.transparent,
-                    borderRadius: const BorderRadius.horizontal(
-                      left: Radius.circular(20),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
+                    decoration: BoxDecoration(
+                      color: (_capsuleIsPressing &&
+                              !_isDraggingBar &&
+                              _capsuleDownIsLeftHalf)
+                          ? const Color(0xFF2C3242)
+                          : Colors.transparent,
+                      borderRadius: const BorderRadius.horizontal(
+                        left: Radius.circular(20),
+                      ),
+                    ),
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        const Icon(
+                          Icons.keyboard_alt_outlined,
+                          color: Color(0xFFF3F4F6),
+                          size: 18,
+                        ),
+                        if (isRecording)
+                          Positioned(
+                            top: -2,
+                            right: -3,
+                            child: Container(
+                              width: 7,
+                              height: 7,
+                              decoration: const BoxDecoration(
+                                color: GoldTheme.recording,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
                   ),
-                  child: const Icon(
-                    Icons.keyboard_alt_outlined,
-                    color: Color(0xFF1E293B),
-                    size: 18,
+                  Container(
+                    width: 1,
+                    height: 18,
+                    color: const Color(0xFF3A4152),
                   ),
-                ),
-                // Vách ngăn mảnh ở giữa viên thuốc
-                Container(
-                  width: 1,
-                  height: 18,
-                  color: const Color(0xFFCBD5E1),
-                ),
-                // Nửa phải: Mở thanh công cụ ở giữa
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: (_capsuleIsPressing &&
-                            !_isDraggingBar &&
-                            !_capsuleDownIsLeftHalf)
-                        ? const Color(0xFFE2E8F0)
-                        : Colors.transparent,
-                    borderRadius: const BorderRadius.horizontal(
-                      right: Radius.circular(20),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                    decoration: BoxDecoration(
+                      color: (_capsuleIsPressing &&
+                              !_isDraggingBar &&
+                              !_capsuleDownIsLeftHalf)
+                          ? const Color(0xFF2C3242)
+                          : Colors.transparent,
+                      borderRadius: const BorderRadius.horizontal(
+                        right: Radius.circular(20),
+                      ),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.apps_rounded,
+                            color: GoldTheme.goldBright, size: 17),
+                        SizedBox(width: 3),
+                        Icon(Icons.expand_more_rounded,
+                            color: Color(0xFFCBD5E1), size: 16),
+                      ],
                     ),
                   ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: const [
-                      Icon(Icons.apps_rounded,
-                          color: Color(0xFF1E293B), size: 17),
-                      SizedBox(width: 2),
-                      Icon(Icons.expand_more_rounded,
-                          color: Color(0xFF475569), size: 16),
-                    ],
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -1051,8 +1168,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     final pi = ffiModel.pi;
     final hasMultiDisplays = pi.displays.length > 1;
     final screenWidth = MediaQuery.of(context).size.width;
-    const activeBlue = Color(0xFF2F80ED);
-    const defaultIconColor = Color(0xFF1E293B);
+    const activeGold = GoldTheme.goldPrimaryDark;
+    const defaultIconColor = GoldTheme.lightInk;
+    final isMuted = bind.sessionGetToggleOptionSync(
+        sessionId: sessionId, arg: 'disable-audio');
 
     Widget buildToolBtn({
       required IconData icon,
@@ -1074,7 +1193,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           padding: EdgeInsets.symmetric(
               horizontal: label != null ? 9 : 7, vertical: 6),
           decoration: BoxDecoration(
-            color: active ? activeBlue : (bgColor ?? Colors.transparent),
+            color: active ? activeGold : (bgColor ?? Colors.transparent),
             borderRadius: BorderRadius.circular(16),
           ),
           child: Row(
@@ -1110,14 +1229,14 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
               decoration: BoxDecoration(
-                color: Colors.white.withOpacity(0.96),
+                color: const Color(0xF7FFFFFF),
                 borderRadius: BorderRadius.circular(24),
-                border: Border.all(color: const Color(0xFFCBD5E1), width: 1.2),
-                boxShadow: [
+                border: Border.all(color: const Color(0xFFE2E5EC), width: 1.1),
+                boxShadow: const [
                   BoxShadow(
-                    color: Colors.black.withOpacity(0.36),
+                    color: Color(0x45000000),
                     blurRadius: 16,
-                    offset: const Offset(0, 4),
+                    offset: Offset(0, 4),
                   ),
                 ],
               ),
@@ -1151,6 +1270,33 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         openKeyboard();
                       },
                     ),
+                  // 2b. Quick Chat button with unread badge
+                  buildToolBtn(
+                    icon: Icons.chat_bubble_outline_rounded,
+                    active: gFFI.chatModel.mobileUnreadSum.value > 0,
+                    onTap: () => onPressedTextChat(widget.id),
+                  ),
+                  // 2c. Android Controls button for Android peers
+                  if (ffiModel.isPeerAndroid)
+                    buildToolBtn(
+                      icon: Icons.android_rounded,
+                      label: 'Android',
+                      onTap: () {
+                        setState(() => _showBar = false);
+                        gFFI.dialogManager.toggleMobileActionsOverlay(ffi: gFFI);
+                      },
+                    ),
+                  // 2d. Quick Audio Mute toggle
+                  if (ffiModel.keyboard)
+                    buildToolBtn(
+                      icon: isMuted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+                      active: isMuted,
+                      onTap: () {
+                        bind.sessionToggleOption(
+                            sessionId: sessionId, value: 'disable-audio');
+                        setState(() {});
+                      },
+                    ),
                   // 3. Switch Monitor quickly if multi-display
                   if (hasMultiDisplays)
                     buildToolBtn(
@@ -1163,7 +1309,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         setState(() {});
                       },
                     ),
-                  // 4. Display & Quality Options
+                  // 4. Display & Quality Options (Gold Bottom Sheet)
                   buildToolBtn(
                     icon: Icons.tv_rounded,
                     label: 'Screen',
@@ -1171,11 +1317,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       setState(() {
                         _showEdit = false;
                         _showMousePanel = false;
+                        _showBar = false;
                       });
-                      showOptions(context, widget.id, gFFI.dialogManager);
+                      unawaited(showGoldDisplaySheet(context, widget.id, gFFI));
                     },
                   ),
-                  // 5. More Actions (Ctrl+Alt+Del, Lock, Transfer, etc.)
+                  // 5. More Actions (Gold Actions Sheet)
                   buildToolBtn(
                     icon: Icons.layers_outlined,
                     label: 'Action',
@@ -1183,8 +1330,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       setState(() {
                         _showEdit = false;
                         _showMousePanel = false;
+                        _showBar = false;
                       });
-                      showActions(widget.id);
+                      _openGoldActionsSheet();
                     },
                   ),
                   const SizedBox(width: 2),
@@ -1203,7 +1351,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     iconColor: const Color(0xFF64748B),
                     onTap: () => setState(() {
                       _showBar = false;
-                      _showGestureHelp = false;
                       _showMousePanel = false;
                       _mousePanelSubPage = 0;
                     }),
@@ -1748,6 +1895,99 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               },
             ),
           ],
+          const Divider(
+              height: 1, thickness: 1, indent: 18, endIndent: 18, color: dividerThin),
+          buildSwitchRow(
+            title: 'Edge Auto-Pan When Zoomed',
+            value: bind.mainGetLocalOption(key: kOptionMobileEdgeAutoPan) != 'N',
+            onChanged: (v) {
+              bind.mainSetLocalOption(
+                  key: kOptionMobileEdgeAutoPan, value: v ? 'Y' : 'N');
+              setState(() {});
+            },
+          ),
+          const Divider(
+              height: 1, thickness: 1, indent: 18, endIndent: 18, color: dividerThin),
+          buildSwitchRow(
+            title: 'Touch Precision Loupe',
+            value: bind.mainGetLocalOption(key: kOptionMobileTouchLoupe) != 'N',
+            onChanged: (v) {
+              bind.mainSetLocalOption(
+                  key: kOptionMobileTouchLoupe, value: v ? 'Y' : 'N');
+              setState(() {});
+            },
+          ),
+          const Divider(
+              height: 1, thickness: 1, indent: 18, endIndent: 18, color: dividerThin),
+          buildSwitchRow(
+            title: 'Natural Scroll Direction',
+            value: bind.mainGetLocalOption(key: kOptionMobileNaturalScroll) == 'Y',
+            onChanged: (v) {
+              bind.mainSetLocalOption(
+                  key: kOptionMobileNaturalScroll, value: v ? 'Y' : 'N');
+              setState(() {});
+            },
+          ),
+          const Divider(
+              height: 1, thickness: 1, indent: 18, endIndent: 18, color: dividerThin),
+          buildSwitchRow(
+            title: 'Haptic Feedback',
+            value: bind.mainGetLocalOption(key: kOptionMobileHapticFeedback) != 'N',
+            onChanged: (v) {
+              bind.mainSetLocalOption(
+                  key: kOptionMobileHapticFeedback, value: v ? 'Y' : 'N');
+              setState(() {});
+            },
+          ),
+          if (ffiModel.pi.platform == kPeerPlatformMacOS) ...[
+            const Divider(
+                height: 1, thickness: 1, indent: 18, endIndent: 18, color: dividerThin),
+            buildSwitchRow(
+              title: 'macOS Vietnamese IME Pacing',
+              value: bind.mainGetLocalOption(key: kOptionMacOsImePacing) != 'N',
+              onChanged: (v) {
+                bind.mainSetLocalOption(
+                    key: kOptionMacOsImePacing, value: v ? 'Y' : 'N');
+                setState(() {});
+              },
+            ),
+          ],
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 12, 18, 6),
+            child: Row(
+              children: [
+                const Text('Scroll Speed',
+                    style: TextStyle(
+                        color: textDark,
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w500)),
+                Expanded(
+                  child: SliderTheme(
+                    data: SliderTheme.of(context).copyWith(
+                      activeTrackColor: activeBlue,
+                      thumbColor: activeBlue,
+                      inactiveTrackColor: const Color(0xFFDDE2E9),
+                    ),
+                    child: Slider(
+                      value: (double.tryParse(bind.mainGetLocalOption(
+                                  key: kOptionMobileScrollSensitivity)) ??
+                              1.0)
+                          .clamp(0.5, 2.0),
+                      min: 0.5,
+                      max: 2.0,
+                      divisions: 15,
+                      onChanged: (v) {
+                        bind.mainSetLocalOption(
+                            key: kOptionMobileScrollSensitivity,
+                            value: v.toStringAsFixed(2));
+                        setState(() {});
+                      },
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
           const SizedBox(height: 8),
         ],
       );
@@ -2187,9 +2427,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final topInset = MediaQuery.of(context).padding.top;
     final viewInsetsBottom = MediaQuery.of(context).viewInsets.bottom;
-    final keyboardIsVisible =
-        (keyboardVisibilityController.isVisible || viewInsetsBottom > 80) &&
-            (_showEdit || gFFI.chatModel.softKeyboardRequested.value);
 
     return WillPopScope(
       onWillPop: () async {
@@ -2214,7 +2451,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       : Offstage(),
                 ],
               )),
-          body: Obx(
           body: Obx(
             () => getRawPointerAndKeyBody(
               Container(
@@ -2283,111 +2519,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               inputModel: inputModel,
               child: child)
           : child,
-    );
-  }
-
-  Widget getBottomAppBar() {
-    final ffiModel = Provider.of<FfiModel>(context);
-    return BottomAppBar(
-      elevation: 10,
-      color: MyTheme.accent,
-      child: Row(
-        mainAxisSize: MainAxisSize.max,
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: <Widget>[
-          Row(
-              children: <Widget>[
-                    IconButton(
-                      color: Colors.white,
-                      icon: Icon(Icons.clear),
-                      onPressed: () {
-                        clientClose(sessionId, gFFI);
-                      },
-                    ),
-                    if (bind.mainGetBuildinOption(
-                            key: kOptionHideToolbarDisplaySettings) !=
-                        'Y')
-                      IconButton(
-                        color: Colors.white,
-                        icon: Icon(Icons.tv),
-                        onPressed: () {
-                          setState(() => _showEdit = false);
-                          showOptions(context, widget.id, gFFI.dialogManager);
-                        },
-                      )
-                  ] +
-                  (isWebDesktop || ffiModel.viewOnly || !ffiModel.keyboard
-                      ? []
-                      : gFFI.ffiModel.isPeerAndroid
-                          ? [
-                              IconButton(
-                                  color: Colors.white,
-                                  icon: Icon(Icons.keyboard),
-                                  onPressed: openKeyboard),
-                              IconButton(
-                                color: Colors.white,
-                                icon: const Icon(Icons.build),
-                                onPressed: () => gFFI.dialogManager
-                                    .toggleMobileActionsOverlay(ffi: gFFI),
-                              )
-                            ]
-                          : [
-                              IconButton(
-                                  color: Colors.white,
-                                  icon: Icon(Icons.keyboard),
-                                  onPressed: openKeyboard),
-                              if (bind.mainGetBuildinOption(
-                                      key: kOptionHideToolbarKeyboardSettings) !=
-                                  'Y')
-                                IconButton(
-                                  color: Colors.white,
-                                  icon: Icon(gFFI.ffiModel.touchMode
-                                      ? Icons.touch_app
-                                      : Icons.mouse),
-                                  onPressed: () => setState(
-                                      () => _showGestureHelp = !_showGestureHelp),
-                                ),
-                            ]) +
-                  (isWeb
-                      ? []
-                      : <Widget>[
-                          futureBuilder(
-                              future: gFFI.invokeMethod(
-                                  "get_value", "KEY_IS_SUPPORT_VOICE_CALL"),
-                              hasData: (isSupportVoiceCall) => IconButton(
-                                    color: Colors.white,
-                                    icon: isAndroid && isSupportVoiceCall
-                                        ? SvgPicture.asset('assets/chat.svg',
-                                            colorFilter: ColorFilter.mode(
-                                                Colors.white, BlendMode.srcIn))
-                                        : Icon(Icons.message),
-                                    onPressed: () =>
-                                        isAndroid && isSupportVoiceCall
-                                            ? showChatOptions(widget.id)
-                                            : onPressedTextChat(widget.id),
-                                  ))
-                        ]) +
-                  [
-                    IconButton(
-                      color: Colors.white,
-                      icon: Icon(Icons.more_vert),
-                      onPressed: () {
-                        setState(() => _showEdit = false);
-                        showActions(widget.id);
-                      },
-                    ),
-                  ]),
-          Obx(() => IconButton(
-                color: Colors.white,
-                icon: Icon(Icons.expand_more),
-                onPressed: gFFI.ffiModel.waitForFirstImage.isTrue
-                    ? null
-                    : () {
-                        setState(() => _showBar = !_showBar);
-                      },
-              )),
-        ],
-      ),
     );
   }
 
@@ -2481,9 +2612,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     ).workaroundFreezeLinuxMint(),
             ),
           ];
-          if (showCursorPaint) {
-            paints.add(CursorPaint(widget.id));
-          }
           return paints;
         }()));
   }
@@ -2502,79 +2630,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         color: MyTheme.canvasColor, child: Stack(children: paints));
   }
 
-  List<TTextMenu> _getMobileActionMenus() {
-    if (gFFI.ffiModel.pi.platform != kPeerPlatformAndroid ||
-        !gFFI.ffiModel.keyboard) {
-      return [];
-    }
-    final enabled = versionCmp(gFFI.ffiModel.pi.version, '1.2.7') >= 0;
-    if (!enabled) return [];
-    return [
-      TTextMenu(
-        child: Text(translate('Back')),
-        onPressed: () => gFFI.inputModel.onMobileBack(),
-      ),
-      TTextMenu(
-        child: Text(translate('Home')),
-        onPressed: () => gFFI.inputModel.onMobileHome(),
-      ),
-      TTextMenu(
-        child: Text(translate('Apps')),
-        onPressed: () => gFFI.inputModel.onMobileApps(),
-      ),
-      TTextMenu(
-        child: Text(translate('Volume up')),
-        onPressed: () => gFFI.inputModel.onMobileVolumeUp(),
-      ),
-      TTextMenu(
-        child: Text(translate('Volume down')),
-        onPressed: () => gFFI.inputModel.onMobileVolumeDown(),
-      ),
-      TTextMenu(
-        child: Text(translate('Power')),
-        onPressed: () => gFFI.inputModel.onMobilePower(),
-      ),
-    ];
+  void _openGoldActionsSheet() {
+    unawaited(showGoldActionsSheet(
+      context,
+      widget.id,
+      gFFI,
+      onOpenChat: () => onPressedTextChat(widget.id),
+      onOpenVoiceCall: () => showChatOptions(widget.id),
+    ));
   }
 
   void showActions(String id) async {
-    final size = MediaQuery.of(context).size;
-    final x = 120.0;
-    final y = size.height;
-    final mobileActionMenus = _getMobileActionMenus();
-    final menus = toolbarControls(context, id, gFFI);
-
-    final List<PopupMenuEntry<int>> more = [
-      ...mobileActionMenus
-          .asMap()
-          .entries
-          .map((e) =>
-              PopupMenuItem<int>(child: e.value.getChild(), value: e.key))
-          .toList(),
-      if (mobileActionMenus.isNotEmpty) PopupMenuDivider(),
-      ...menus
-          .asMap()
-          .entries
-          .map((e) => PopupMenuItem<int>(
-              child: e.value.getChild(),
-              value: e.key + mobileActionMenus.length))
-          .toList(),
-    ];
-    () async {
-      var index = await showMenu(
-        context: context,
-        position: RelativeRect.fromLTRB(x, y, x, y),
-        items: more,
-        elevation: 8,
-      );
-      if (index != null) {
-        if (index < mobileActionMenus.length) {
-          mobileActionMenus[index].onPressed?.call();
-        } else if (index < mobileActionMenus.length + more.length) {
-          menus[index - mobileActionMenus.length].onPressed?.call();
-        }
-      }
-    }();
+    _openGoldActionsSheet();
   }
 
   void _registerMobileChatShortcut() {
@@ -2662,24 +2729,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       }
     });
   }
-
-  /// aka changeTouchMode
-  BottomAppBar getGestureHelp() {
-    return BottomAppBar(
-        child: SingleChildScrollView(
-            controller: ScrollController(),
-            padding: EdgeInsets.symmetric(vertical: 10),
-            child: GestureHelp(
-              touchMode: gFFI.ffiModel.touchMode,
-              onTouchModeChange: (t) {
-                gFFI.ffiModel.toggleTouchMode();
-                final v = gFFI.ffiModel.touchMode ? 'Y' : 'N';
-                bind.mainSetLocalOption(key: kOptionTouchMode, value: v);
-              },
-              virtualMouseMode: gFFI.ffiModel.virtualMouseMode,
-              inputModel: gFFI.inputModel,
-            )));
-  }
 }
 
 class KeyHelpTools extends StatefulWidget {
@@ -2703,6 +2752,7 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
   var _fn = false;
   var _pin = false;
   final _key = GlobalKey();
+  Timer? _rectUpdateTimer;
 
   InputModel get inputModel => gFFI.inputModel;
 
@@ -2714,6 +2764,7 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
 
   @override
   void dispose() {
+    _rectUpdateTimer?.cancel();
     DeskInShortcutRepository.version.removeListener(_onShortcutsChanged);
     super.dispose();
   }
@@ -2840,6 +2891,13 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
 
     final row1 = <Widget>[
       for (final item in customShortcuts) buildShortcutButton(item),
+      wrap('Paste', () async {
+        final data = await Clipboard.getData(Clipboard.kTextPlain);
+        if (data?.text != null && data!.text!.isNotEmpty) {
+          bind.sessionInputString(
+              sessionId: gFFI.sessionId, value: data.text!);
+        }
+      }, icon: Icons.content_paste_rounded, iconColor: GoldTheme.goldBright),
       wrap('Fn', () => setState(() => _fn = !_fn), active: _fn),
       wrap('', () => setState(() => _pin = !_pin),
           active: _pin, icon: Icons.push_pin),
@@ -2853,8 +2911,9 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
         }),
     ];
 
-    Future.delayed(const Duration(milliseconds: 200), () {
-      _updateRect();
+    _rectUpdateTimer?.cancel();
+    _rectUpdateTimer = Timer(const Duration(milliseconds: 200), () {
+      if (mounted) _updateRect();
     });
 
     return SafeArea(

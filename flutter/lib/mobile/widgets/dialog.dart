@@ -218,6 +218,10 @@ void showServerSettingsWithValue(
         ),
       ],
     );
+  }).whenComplete(() {
+    for (final c in controllers) {
+      c.dispose();
+    }
   });
 }
 

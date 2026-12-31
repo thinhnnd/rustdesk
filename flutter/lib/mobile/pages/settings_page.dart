@@ -5,6 +5,8 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
+import 'package:flutter_hbb/common/widgets/remote_input.dart';
+import 'package:flutter_hbb/mobile/widgets/ios_soft_keyboard_utils.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 import 'package:settings_ui/settings_ui.dart';
@@ -1048,6 +1050,65 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             tiles: shareScreenTiles,
           ),
         if (!bind.isIncomingOnly()) defaultDisplaySection(),
+        if (isMobile && !bind.isIncomingOnly())
+          SettingsSection(
+            title: Text(translate('Remote Control & Gestures')),
+            tiles: [
+              SettingsTile.switchTile(
+                title: Text(translate('Touch Precision Loupe')),
+                initialValue:
+                    bind.mainGetLocalOption(key: kOptionMobileTouchLoupe) != 'N',
+                onToggle: (v) async {
+                  await bind.mainSetLocalOption(
+                      key: kOptionMobileTouchLoupe, value: v ? 'Y' : 'N');
+                  setState(() {});
+                },
+              ),
+              SettingsTile.switchTile(
+                title: Text(translate('Edge Auto-Pan When Zoomed')),
+                initialValue: bind.mainGetLocalOption(
+                        key: kOptionMobileEdgeAutoPan) !=
+                    'N',
+                onToggle: (v) async {
+                  await bind.mainSetLocalOption(
+                      key: kOptionMobileEdgeAutoPan, value: v ? 'Y' : 'N');
+                  setState(() {});
+                },
+              ),
+              SettingsTile.switchTile(
+                title: Text(translate('Natural Scroll Direction')),
+                initialValue: bind.mainGetLocalOption(
+                        key: kOptionMobileNaturalScroll) ==
+                    'Y',
+                onToggle: (v) async {
+                  await bind.mainSetLocalOption(
+                      key: kOptionMobileNaturalScroll, value: v ? 'Y' : 'N');
+                  setState(() {});
+                },
+              ),
+              SettingsTile.switchTile(
+                title: Text(translate('Haptic Feedback')),
+                initialValue: bind.mainGetLocalOption(
+                        key: kOptionMobileHapticFeedback) !=
+                    'N',
+                onToggle: (v) async {
+                  await bind.mainSetLocalOption(
+                      key: kOptionMobileHapticFeedback, value: v ? 'Y' : 'N');
+                  setState(() {});
+                },
+              ),
+              SettingsTile.switchTile(
+                title: Text(translate('macOS Vietnamese IME Pacing')),
+                initialValue:
+                    bind.mainGetLocalOption(key: kOptionMacOsImePacing) != 'N',
+                onToggle: (v) async {
+                  await bind.mainSetLocalOption(
+                      key: kOptionMacOsImePacing, value: v ? 'Y' : 'N');
+                  setState(() {});
+                },
+              ),
+            ],
+          ),
         if (isAndroid &&
             !disabledSettings &&
             !outgoingOnly &&
