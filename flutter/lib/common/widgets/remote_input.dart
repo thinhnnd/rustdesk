@@ -73,6 +73,7 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
   final Widget child;
   final FFI ffi;
   final bool isCamera;
+  final VoidCallback? onCanvasTapDown;
   late final InputModel inputModel = ffi.inputModel;
   late final FfiModel ffiModel = ffi.ffiModel;
 
@@ -80,6 +81,7 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
     required this.child,
     required this.ffi,
     this.isCamera = false,
+    this.onCanvasTapDown,
   });
 
   @override
@@ -474,7 +476,10 @@ class _RawTouchGestureDetectorRegionState
             gestures: makeGestures(context),
           ),
         ),
-        if (isMobile && remoteImage != null && remoteRect != null)
+        if (isMobile &&
+            remoteImage != null &&
+            remoteRect != null &&
+            (isZoomed || _zoomToastMessage != null))
           Positioned(
             top: MediaQuery.of(context).padding.top + 68.0,
             left: 0,
@@ -485,63 +490,59 @@ class _RawTouchGestureDetectorRegionState
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onTap: () => _smoothResetOrZoom(),
-                  child: AnimatedOpacity(
-                    opacity: (_zoomToastMessage != null || isZoomed) ? 1.0 : 0.0,
-                    duration: const Duration(milliseconds: 160),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: const Color(0xD9161920),
-                        borderRadius: BorderRadius.circular(18),
-                        border: Border.all(
-                          color: const Color(0xFFD4952A).withOpacity(0.55),
-                          width: 0.9,
-                        ),
-                        boxShadow: const [
-                          BoxShadow(
-                            color: Color(0x40000000),
-                            blurRadius: 10,
-                            offset: Offset(0, 3),
-                          ),
-                        ],
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: const Color(0xD9161920),
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(
+                        color: const Color(0xFFD4952A).withOpacity(0.55),
+                        width: 0.9,
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            _zoomToastMessage ??
-                                (isZoomed
-                                    ? '${(scale * 100).round()}%'
-                                    : 'Fit'),
-                            style: const TextStyle(
-                              color: Color(0xFFF3F4F6),
-                              fontSize: 12.5,
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Color(0x40000000),
+                          blurRadius: 10,
+                          offset: Offset(0, 3),
+                        ),
+                      ],
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          _zoomToastMessage ??
+                              (isZoomed
+                                  ? '${(scale * 100).round()}%'
+                                  : 'Fit'),
+                          style: const TextStyle(
+                            color: Color(0xFFF3F4F6),
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                            decoration: TextDecoration.none,
+                          ),
+                        ),
+                        if (isZoomed) ...[
+                          const SizedBox(width: 8),
+                          Container(
+                            width: 1,
+                            height: 12,
+                            color: Colors.white24,
+                          ),
+                          const SizedBox(width: 8),
+                          const Text(
+                            'Reset',
+                            style: TextStyle(
+                              color: Color(0xFFE8B94A),
+                              fontSize: 12.0,
                               fontWeight: FontWeight.w600,
-                              fontFeatures: [FontFeature.tabularFigures()],
                               decoration: TextDecoration.none,
                             ),
                           ),
-                          if (isZoomed) ...[
-                            const SizedBox(width: 8),
-                            Container(
-                              width: 1,
-                              height: 12,
-                              color: Colors.white24,
-                            ),
-                            const SizedBox(width: 8),
-                            const Text(
-                              'Reset',
-                              style: TextStyle(
-                                color: Color(0xFFE8B94A),
-                                fontSize: 12.0,
-                                fontWeight: FontWeight.w600,
-                                decoration: TextDecoration.none,
-                              ),
-                            ),
-                          ],
                         ],
-                      ),
+                      ],
                     ),
                   ),
                 ),
@@ -575,6 +576,7 @@ class _RawTouchGestureDetectorRegionState
   onTapDown(TapDownDetails d) async {
     lastDeviceKind = d.kind;
     _lastTapDownGlobalPosition = d.globalPosition;
+    widget.onCanvasTapDown?.call();
     if (isNotTouchBasedDevice()) {
       return;
     }

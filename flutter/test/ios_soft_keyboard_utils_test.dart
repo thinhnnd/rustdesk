@@ -286,5 +286,20 @@ void main() {
       expect(isLatinOrVietnameseText('你好'), isFalse);
       expect(isLatinOrVietnameseText('こんにちは'), isFalse);
     });
+
+    test('uses whitespace sentinel and clamps runaway delete counts', () {
+      expect(kIosSoftKeyboardSentinel.trim(), isEmpty);
+      expect(kIosSoftKeyboardSentinel.length, 32);
+
+      const small = SoftKeyboardTextDiff(deleteCount: 4, insertedText: 'ế');
+      expect(clampSoftKeyboardDiff(small).deleteCount, 4);
+      expect(clampSoftKeyboardDiff(small).insertedText, 'ế');
+
+      const runaway =
+          SoftKeyboardTextDiff(deleteCount: 42, insertedText: 'abc');
+      final clamped = clampSoftKeyboardDiff(runaway);
+      expect(clamped.deleteCount, 0);
+      expect(clamped.insertedText, 'abc');
+    });
   });
 }

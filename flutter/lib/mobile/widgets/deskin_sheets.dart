@@ -2,7 +2,9 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/svg.dart';
 import 'package:get/get.dart';
+import 'package:provider/provider.dart';
 
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/gold_theme.dart';
@@ -17,517 +19,1164 @@ import 'package:flutter_hbb/mobile/widgets/dialog.dart' as mobile_dialog;
 import 'package:flutter_hbb/mobile/pages/remote_page.dart'
     show getResolutionMenu, getVirtualDisplayMenu;
 
-/// Shows the RustDesk Gold Display & Quality bottom sheet with full original
-/// RustDesk options: Multi-Monitor, Resolution/Virtual Display, View & Zoom,
-/// Image Quality, Codec, Keyboard Mode, Cursor, Display, Input & Audio toggles.
-Future<void> showGoldDisplaySheet(
-  BuildContext context,
-  String id,
-  FFI ffi,
-) async {
-  final pi = ffi.ffiModel.pi;
-  final sessionId = ffi.sessionId;
+/// Embeddable Display, Network Security & Quality panel used inside RemotePage's
+/// in-stack popover (avoids ModalBottomSheet drag/dismiss glitches in landscape).
+class GoldDisplayPanel extends StatefulWidget {
+  final String id;
+  final FFI ffi;
+  final VoidCallback onClose;
 
-  // Preload session radio/toggle descriptors outside the modal so UI stays snappy.
-  final viewStyleRadios = await toolbarViewStyle(context, id, ffi);
-  final imageQualityRadios = await toolbarImageQuality(context, id, ffi);
-  final codecRadios = await toolbarCodec(context, id, ffi);
-  final cursorToggles = await toolbarCursor(context, id, ffi);
-  final displayToggles = await toolbarDisplayToggle(context, id, ffi);
+  const GoldDisplayPanel({
+    super.key,
+    required this.id,
+    required this.ffi,
+    required this.onClose,
+  });
 
-  final kbdMapSupported =
-      bind.sessionIsKeyboardModeSupported(sessionId: sessionId, mode: kKeyMapMode);
-  final kbdTranslateSupported = bind.sessionIsKeyboardModeSupported(
-      sessionId: sessionId, mode: kKeyTranslateMode);
-  final kbdLegacySupported = bind.sessionIsKeyboardModeSupported(
-      sessionId: sessionId, mode: kKeyLegacyMode);
-  final kbdCurrentMode =
-      await bind.sessionGetKeyboardMode(sessionId: sessionId) ?? kKeyLegacyMode;
+  @override
+  State<GoldDisplayPanel> createState() => _GoldDisplayPanelState();
+}
 
-  final privacyModeState = PrivacyModeState.find(id);
-  List<TToggleMenu> privacyModeList = [];
-  if ((pi.features.privacyMode && ffi.ffiModel.keyboard) ||
-      privacyModeState.isNotEmpty) {
-    privacyModeList = toolbarPrivacyMode(privacyModeState, context, id, ffi);
+class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
+  bool _loading = true;
+  List<TRadioMenu<String>> _viewStyleRadios = const [];
+  List<TRadioMenu<String>> _imageQualityRadios = const [];
+  List<TRadioMenu<String>> _codecRadios = const [];
+  List<TToggleMenu> _cursorToggles = const [];
+  List<TToggleMenu> _displayToggles = const [];
+  List<TToggleMenu> _privacyModeList = const [];
+  bool _kbdMapSupported = false;
+  bool _kbdTranslateSupported = false;
+  bool _kbdLegacySupported = false;
+  String _selectedKeyboardMode = kKeyLegacyMode;
+  String _selectedViewStyle = '';
+  String _selectedQuality = '';
+  String _selectedCodec = '';
+  String _selectedFps = '30';
+  List<bool> _cursorValues = const [];
+  List<bool> _displayValues = const [];
+  List<bool> _privacyValues = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadOptions());
   }
 
-  if (!context.mounted) return;
+  Future<void> _loadOptions() async {
+    final ffi = widget.ffi;
+    final id = widget.id;
+    final pi = ffi.ffiModel.pi;
+    final sessionId = ffi.sessionId;
+    try {
+      final viewStyleRadios = await toolbarViewStyle(context, id, ffi);
+      final imageQualityRadios = await toolbarImageQuality(context, id, ffi);
+      final codecRadios = await toolbarCodec(context, id, ffi);
+      final cursorToggles = await toolbarCursor(context, id, ffi);
+      final displayToggles = await toolbarDisplayToggle(context, id, ffi);
+      final kbdMapSupported = bind.sessionIsKeyboardModeSupported(
+          sessionId: sessionId, mode: kKeyMapMode);
+      final kbdTranslateSupported = bind.sessionIsKeyboardModeSupported(
+          sessionId: sessionId, mode: kKeyTranslateMode);
+      final kbdLegacySupported = bind.sessionIsKeyboardModeSupported(
+          sessionId: sessionId, mode: kKeyLegacyMode);
+      final kbdCurrentMode =
+          await bind.sessionGetKeyboardMode(sessionId: sessionId) ??
+              kKeyLegacyMode;
+      final fpsOption =
+          await bind.sessionGetOption(sessionId: sessionId, arg: 'custom-fps');
+      final privacyModeState = PrivacyModeState.find(id);
+      List<TToggleMenu> privacyModeList = [];
+      if ((pi.features.privacyMode && ffi.ffiModel.keyboard) ||
+          privacyModeState.isNotEmpty) {
+        privacyModeList =
+            toolbarPrivacyMode(privacyModeState, context, id, ffi);
+      }
 
-  await showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    backgroundColor: Colors.transparent,
-    builder: (sheetCtx) {
-      var selectedViewStyle =
-          viewStyleRadios.isNotEmpty ? viewStyleRadios[0].groupValue : '';
-      var selectedQuality =
-          imageQualityRadios.isNotEmpty
-              ? imageQualityRadios[0].groupValue
-              : '';
-      var selectedCodec =
-          codecRadios.isNotEmpty ? codecRadios[0].groupValue : '';
-      var selectedKeyboardMode = kbdCurrentMode;
+      if (!mounted) return;
+      setState(() {
+        _viewStyleRadios = viewStyleRadios;
+        _imageQualityRadios = imageQualityRadios;
+        _codecRadios = codecRadios;
+        _cursorToggles = cursorToggles;
+        _displayToggles = displayToggles;
+        _privacyModeList = privacyModeList;
+        _kbdMapSupported = kbdMapSupported;
+        _kbdTranslateSupported = kbdTranslateSupported;
+        _kbdLegacySupported = kbdLegacySupported;
+        _selectedKeyboardMode = kbdCurrentMode;
+        _selectedViewStyle =
+            viewStyleRadios.isNotEmpty ? viewStyleRadios[0].groupValue : '';
+        _selectedQuality = imageQualityRadios.isNotEmpty
+            ? imageQualityRadios[0].groupValue
+            : '';
+        _selectedCodec =
+            codecRadios.isNotEmpty ? codecRadios[0].groupValue : '';
+        _selectedFps = (fpsOption == '60') ? '60' : '30';
+        _cursorValues = cursorToggles.map((e) => e.value).toList();
+        _displayValues = displayToggles.map((e) => e.value).toList();
+        _privacyValues = privacyModeList.map((e) => e.value).toList();
+        _loading = false;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() => _loading = false);
+      }
+    }
+  }
 
-      final cursorValues = cursorToggles.map((e) => e.value).toList();
-      final displayValues = displayToggles.map((e) => e.value).toList();
-      final privacyValues = privacyModeList.map((e) => e.value).toList();
+  Widget _buildNetworkStatusCard(BuildContext ctx) {
+    final ffi = widget.ffi;
+    final id = widget.id;
+    final fg = GoldTheme.ink(ctx);
+    final muted = GoldTheme.muted(ctx);
+    final accent = GoldTheme.accent(ctx);
 
-      return StatefulBuilder(
-        builder: (ctx, setSheetState) {
-          final accent = GoldTheme.accent(ctx);
-          final fg = GoldTheme.ink(ctx);
-          final muted = GoldTheme.muted(ctx);
-          final maxH = MediaQuery.of(ctx).size.height * 0.84;
+    return GoldSectionCard(
+      title: translate('Network & Security'),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Obx(() {
+              ConnectionType? ct;
+              try {
+                ct = ConnectionTypeState.find(id);
+              } catch (_) {}
+              final secure = ct != null && ct.isValid()
+                  ? ct.secure.value == ConnectionType.strSecure
+                  : ffi.ffiModel.secure;
+              final direct = ct != null && ct.isValid()
+                  ? ct.direct.value == ConnectionType.strDirect
+                  : ffi.ffiModel.direct;
+              final streamType = ct != null && ct.isValid()
+                  ? ct.stream_type.value
+                  : ffi.ffiModel.cachedPeerData.streamType;
 
-          final displayCount = pi.displays.length;
-          final showMonitorGrid = displayCount > 1 &&
-              pi.currentDisplay != kAllDisplayValue &&
-              (privacyModeState.isEmpty ||
-                  allowDisplaySwitchInPrivacyMode(pi, privacyModeState.value));
-
-          final resolution = getResolutionMenu(ffi, id);
-          final virtualDisplay = getVirtualDisplayMenu(ffi, id);
-
-          // Build optional Keyboard Mode selector widgets.
-          final keyboardModeWidgets = <Widget>[];
-          if (ffi.ffiModel.keyboard) {
-            final modes = <(String, String)>[
-              if (kbdMapSupported) (kKeyMapMode, translate('Map')),
-              if (kbdTranslateSupported) (kKeyTranslateMode, translate('Translate')),
-              if (kbdLegacySupported) (kKeyLegacyMode, translate('Legacy')),
-            ];
-            if (modes.isNotEmpty) {
-              keyboardModeWidgets.add(const Divider(height: 1));
-              keyboardModeWidgets.add(Padding(
-                padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+              if (secure == null || direct == null) {
+                return Row(
                   children: [
-                    Text(
-                      translate('Keyboard mode'),
-                      style: TextStyle(
-                        color: fg,
-                        fontSize: 14.0,
-                        fontWeight: FontWeight.w600,
+                    Icon(Icons.sync_rounded, size: 22, color: muted),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        translate('Detecting connection type...'),
+                        style: TextStyle(color: muted, fontSize: 13),
                       ),
                     ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: modes.map((entry) {
-                        final selected = selectedKeyboardMode == entry.$1;
-                        return ChoiceChip(
-                          label: Text(entry.$2),
-                          selected: selected,
-                          selectedColor: accent,
-                          backgroundColor: GoldTheme.elevated(ctx),
-                          labelStyle: TextStyle(
-                            color: selected ? Colors.white : fg,
-                            fontSize: 12.5,
+                  ],
+                );
+              }
+
+              final iconName =
+                  '${secure ? 'secure' : 'insecure'}${direct ? '' : '_relay'}';
+              final statusText = getConnectionText(secure, direct, streamType);
+              return Row(
+                children: [
+                  SvgPicture.asset(
+                    'assets/$iconName.svg',
+                    width: 28,
+                    height: 28,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          statusText,
+                          style: TextStyle(
+                            color: fg,
+                            fontSize: 13.5,
                             fontWeight: FontWeight.w600,
                           ),
-                          side: BorderSide(
-                            color: selected
-                                ? accent
-                                : GoldTheme.border(ctx),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          direct
+                              ? 'P2P ${streamType.isEmpty ? "TCP" : streamType}'
+                              : 'Relay ${streamType.isEmpty ? "TCP" : streamType}',
+                          style: TextStyle(color: muted, fontSize: 11.5),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              );
+            }),
+            ChangeNotifierProvider.value(
+              value: ffi.qualityMonitorModel,
+              child: Consumer<QualityMonitorModel>(
+                builder: (c, qm, _) {
+                  final d = qm.data;
+                  final delayStr = d.delay == null
+                      ? '-'
+                      : ((d.fps ?? '')
+                              .replaceAll(' ', '')
+                              .replaceAll('0', '')
+                              .isEmpty
+                          ? '0ms'
+                          : '${d.delay}ms');
+                  final items = <(String, String)>[
+                    ('FPS', d.fps ?? '-'),
+                    ('Delay', delayStr),
+                    ('Speed', d.speed ?? '-'),
+                    ('Codec', d.codecFormat ?? '-'),
+                  ];
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: items.map((pair) {
+                        return Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: GoldTheme.elevated(c),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: GoldTheme.border(c),
+                              width: 0.8,
+                            ),
                           ),
-                          onSelected: (v) async {
-                            if (!v) return;
-                            setSheetState(() => selectedKeyboardMode = entry.$1);
-                            await bind.sessionSetKeyboardMode(
-                              sessionId: sessionId,
-                              value: entry.$1,
-                            );
-                          },
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                '${pair.$1} ',
+                                style: TextStyle(
+                                  color: muted,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                              Text(
+                                pair.$2,
+                                style: TextStyle(
+                                  color: pair.$1 == 'Delay' ? accent : fg,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures()
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
                         );
                       }).toList(),
                     ),
-                  ],
-                ),
-              ));
-            }
-          }
-
-          return SafeArea(
-            top: false,
-            child: Container(
-              constraints: BoxConstraints(maxHeight: maxH),
-              decoration: BoxDecoration(
-                color: GoldTheme.isDark(ctx) ? GoldTheme.darkBg : GoldTheme.lightBg,
-                borderRadius: const BorderRadius.vertical(
-                  top: Radius.circular(20),
-                ),
-                boxShadow: const [
-                  BoxShadow(
-                    color: Color(0x66000000),
-                    blurRadius: 24,
-                    offset: Offset(0, -4),
-                  ),
-                ],
+                  );
+                },
               ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ffi = widget.ffi;
+    final id = widget.id;
+    final pi = ffi.ffiModel.pi;
+    final sessionId = ffi.sessionId;
+    final accent = GoldTheme.accent(context);
+    final fg = GoldTheme.ink(context);
+    final muted = GoldTheme.muted(context);
+    final privacyModeState = PrivacyModeState.find(id);
+
+    final displayCount = pi.displays.length;
+    final showMonitorGrid = displayCount > 1 &&
+        pi.currentDisplay != kAllDisplayValue &&
+        (privacyModeState.isEmpty ||
+            allowDisplaySwitchInPrivacyMode(pi, privacyModeState.value));
+
+    final resolution = getResolutionMenu(ffi, id);
+    final virtualDisplay = getVirtualDisplayMenu(ffi, id);
+
+    final keyboardModeWidgets = <Widget>[];
+    if (ffi.ffiModel.keyboard) {
+      final modes = <(String, String)>[
+        if (_kbdMapSupported) (kKeyMapMode, translate('Map')),
+        if (_kbdTranslateSupported) (kKeyTranslateMode, translate('Translate')),
+        if (_kbdLegacySupported) (kKeyLegacyMode, translate('Legacy')),
+      ];
+      if (modes.isNotEmpty) {
+        keyboardModeWidgets.add(Padding(
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                translate('Keyboard mode'),
+                style: TextStyle(
+                  color: fg,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: modes.map((entry) {
+                  final selected = _selectedKeyboardMode == entry.$1;
+                  return ChoiceChip(
+                    label: Text(entry.$2),
+                    selected: selected,
+                    selectedColor: accent,
+                    backgroundColor: GoldTheme.elevated(context),
+                    labelStyle: TextStyle(
+                      color: selected ? Colors.white : fg,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    side: BorderSide(
+                      color: selected ? accent : GoldTheme.border(context),
+                    ),
+                    onSelected: (v) async {
+                      if (!v) return;
+                      setState(() => _selectedKeyboardMode = entry.$1);
+                      await bind.sessionSetKeyboardMode(
+                        sessionId: sessionId,
+                        value: entry.$1,
+                      );
+                    },
+                  );
+                }).toList(),
+              ),
+            ],
+          ),
+        ));
+      }
+    }
+
+    return Container(
+      decoration: BoxDecoration(
+        color: GoldTheme.isDark(context) ? GoldTheme.darkBg : GoldTheme.lightBg,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: GoldTheme.border(context), width: 1),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x4D000000),
+            blurRadius: 24,
+            offset: Offset(0, 8),
+          ),
+        ],
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          GoldSheetHeader(
+            title: translate('Display & Quality'),
+            subtitle:
+                '${pi.platform} - Display ${pi.currentDisplay + 1}/${pi.displays.length}',
+            trailing: IconButton(
+              constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
+              tooltip: translate('Reset canvas'),
+              icon: Icon(Icons.center_focus_strong_rounded,
+                  color: accent, size: 20),
+              onPressed: () => ffi.cursorModel.reset(),
+            ),
+            onClose: widget.onClose,
+          ),
+          const Divider(height: 1),
+          Flexible(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
               child: Column(
-                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Container(
-                    margin: const EdgeInsets.only(top: 10),
-                    width: 38,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: muted.withOpacity(0.35),
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                  GoldSheetHeader(
-                    title: translate('Display & Quality'),
-                    subtitle:
-                        '${pi.platform} - Display ${pi.currentDisplay + 1}/${pi.displays.length}',
-                    trailing: IconButton(
-                      constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
-                      tooltip: translate('Reset canvas'),
-                      icon: Icon(Icons.center_focus_strong_rounded,
-                          color: accent, size: 21),
-                      onPressed: () {
-                        ffi.cursorModel.reset();
-                      },
-                    ),
-                    onClose: () => Navigator.of(ctx).pop(),
-                  ),
-                  const Divider(height: 1),
-                  Flexible(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(14, 8, 14, 18),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          // Multi-monitor switcher & display actions
-                          if (showMonitorGrid) ...[
-                            GoldSectionCard(
-                              title: translate('Displays'),
-                              child: Padding(
-                                padding: const EdgeInsets.all(12),
-                                child: Wrap(
-                                  spacing: 8,
-                                  runSpacing: 8,
-                                  children: List.generate(displayCount, (i) {
-                                    final active = i == pi.currentDisplay;
-                                    return InkWell(
-                                      borderRadius: BorderRadius.circular(10),
-                                      onTap: () {
-                                        if (i == pi.currentDisplay) return;
-                                        openMonitorInTheSameTab(i, ffi, pi);
-                                        Navigator.of(ctx).pop();
-                                      },
-                                      child: Container(
-                                        width: 52,
-                                        height: 44,
-                                        alignment: Alignment.center,
-                                        decoration: BoxDecoration(
-                                          color: active
-                                              ? accent
-                                              : GoldTheme.elevated(ctx),
-                                          borderRadius: BorderRadius.circular(10),
-                                          border: Border.all(
-                                            color: active
-                                                ? accent
-                                                : GoldTheme.border(ctx),
-                                          ),
-                                        ),
-                                        child: Text(
-                                          '${i + 1}',
-                                          style: TextStyle(
-                                            color: active ? Colors.white : fg,
-                                            fontWeight: FontWeight.w700,
-                                            fontSize: 14,
-                                          ),
-                                        ),
-                                      ),
-                                    );
-                                  }),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                          ],
-                          if (resolution != null || virtualDisplay != null) ...[
-                            GoldSectionCard(
-                              child: Column(
-                                children: [
-                                  if (resolution != null)
-                                    ListTile(
-                                      dense: true,
-                                      leading: Icon(Icons.aspect_ratio_rounded,
-                                          color: muted, size: 20),
-                                      title: Text(
-                                        translate('Resolution'),
-                                        style: TextStyle(color: fg, fontSize: 14),
-                                      ),
-                                      trailing: Icon(Icons.chevron_right_rounded,
-                                          color: muted),
-                                      onTap: () {
-                                        Navigator.of(ctx).pop();
-                                        resolution.onPressed?.call();
-                                      },
+                  _buildNetworkStatusCard(context),
+                  const SizedBox(height: 8),
+                  if (_loading)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 20),
+                      child: Center(
+                        child: SizedBox(
+                          width: 22,
+                          height: 22,
+                          child: CircularProgressIndicator(strokeWidth: 2.2),
+                        ),
+                      ),
+                    )
+                  else ...[
+                    if (showMonitorGrid) ...[
+                      GoldSectionCard(
+                        title: translate('Displays'),
+                        child: Padding(
+                          padding: const EdgeInsets.all(10),
+                          child: Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: List.generate(displayCount, (i) {
+                              final active = i == pi.currentDisplay;
+                              return InkWell(
+                                borderRadius: BorderRadius.circular(10),
+                                onTap: () {
+                                  if (i == pi.currentDisplay) return;
+                                  openMonitorInTheSameTab(i, ffi, pi);
+                                  widget.onClose();
+                                },
+                                child: Container(
+                                  width: 48,
+                                  height: 40,
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: active
+                                        ? accent
+                                        : GoldTheme.elevated(context),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: active
+                                          ? accent
+                                          : GoldTheme.border(context),
                                     ),
-                                  if (virtualDisplay != null)
-                                    ListTile(
-                                      dense: true,
-                                      leading: Icon(Icons.desktop_windows_outlined,
-                                          color: muted, size: 20),
-                                      title: Text(
-                                        translate('Virtual display'),
-                                        style: TextStyle(color: fg, fontSize: 14),
-                                      ),
-                                      trailing: Icon(Icons.chevron_right_rounded,
-                                          color: muted),
-                                      onTap: () {
-                                        Navigator.of(ctx).pop();
-                                        virtualDisplay.onPressed?.call();
-                                      },
+                                  ),
+                                  child: Text(
+                                    '${i + 1}',
+                                    style: TextStyle(
+                                      color: active ? Colors.white : fg,
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 13.5,
                                     ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                          ],
-
-                          // View & Zoom section
-                          GoldSectionCard(
-                            title: translate('View & Zoom'),
-                            child: Column(
-                              children: [
-                                for (final e in viewStyleRadios)
-                                  _goldRadioTile(
-                                    ctx: ctx,
-                                    label: (e.child as Text).data ?? '',
-                                    selected: selectedViewStyle == e.value,
-                                    onTap: e.onChanged == null
-                                        ? null
-                                        : () {
-                                            e.onChanged!(e.value);
-                                            setSheetState(
-                                              () => selectedViewStyle = e.value,
-                                            );
-                                          },
                                   ),
-                                if (selectedViewStyle == kRemoteViewStyleCustom)
-                                  Padding(
-                                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
-                                    child: MobileCustomScaleControls(ffi: ffi),
-                                  ),
-                                const Divider(height: 1),
-                                GoldSwitchRow(
-                                  title: translate('Lock canvas'),
-                                  icon: Icons.lock_outline_rounded,
-                                  value: ffi.canvasModel.locked,
-                                  onChanged: (v) {
-                                    ffi.canvasModel.setLocked(v);
-                                    setSheetState(() {});
-                                  },
                                 ),
-                              ],
-                            ),
+                              );
+                            }),
                           ),
-                          const SizedBox(height: 8),
-
-                          // Quality & Codec section
-                          if (imageQualityRadios.isNotEmpty || codecRadios.isNotEmpty)
-                            GoldSectionCard(
-                              title: translate('Video & Codec'),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  if (imageQualityRadios.isNotEmpty) ...[
-                                    for (final e in imageQualityRadios)
-                                      _goldRadioTile(
-                                        ctx: ctx,
-                                        label: (e.child as Text).data ?? '',
-                                        selected: selectedQuality == e.value,
-                                        onTap: e.onChanged == null
-                                            ? null
-                                            : () {
-                                                e.onChanged!(e.value);
-                                                setSheetState(() =>
-                                                    selectedQuality = e.value);
-                                              },
-                                      ),
-                                  ],
-                                  if (codecRadios.isNotEmpty) ...[
-                                    const Divider(height: 1),
-                                    Padding(
-                                      padding:
-                                          const EdgeInsets.fromLTRB(14, 10, 14, 8),
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            translate('Codec'),
-                                            style: TextStyle(
-                                              color: muted,
-                                              fontSize: 12.0,
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                          ),
-                                          const SizedBox(height: 8),
-                                          Wrap(
-                                            spacing: 8,
-                                            runSpacing: 6,
-                                            children: codecRadios.map((e) {
-                                              final selected =
-                                                  selectedCodec == e.value;
-                                              final enabled = e.onChanged != null;
-                                              return ChoiceChip(
-                                                label: Text(
-                                                    (e.child as Text).data ?? ''),
-                                                selected: selected,
-                                                selectedColor: accent,
-                                                backgroundColor:
-                                                    GoldTheme.elevated(ctx),
-                                                labelStyle: TextStyle(
-                                                  color: !enabled
-                                                      ? muted
-                                                      : (selected
-                                                          ? Colors.white
-                                                          : fg),
-                                                  fontSize: 12.5,
-                                                  fontWeight: FontWeight.w600,
-                                                ),
-                                                side: BorderSide(
-                                                  color: selected
-                                                      ? accent
-                                                      : GoldTheme.border(ctx),
-                                                ),
-                                                onSelected: !enabled
-                                                    ? null
-                                                    : (_) {
-                                                        e.onChanged!(e.value);
-                                                        setSheetState(() =>
-                                                            selectedCodec =
-                                                                e.value);
-                                                      },
-                                              );
-                                            }).toList(),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ),
-
-                          // Input & Keyboard section
-                          if (keyboardModeWidgets.isNotEmpty) ...[
-                            const SizedBox(height: 8),
-                            GoldSectionCard(
-                              title: translate('Input & Keyboard'),
-                              child: Column(children: keyboardModeWidgets),
-                            ),
-                          ],
-
-                          // Cursor & Privacy toggles
-                          if (cursorToggles.isNotEmpty) ...[
-                            const SizedBox(height: 8),
-                            GoldSectionCard(
-                              title: translate('Cursor'),
-                              child: Column(
-                                children:
-                                    cursorToggles.asMap().entries.map((entry) {
-                                  final idx = entry.key;
-                                  final e = entry.value;
-                                  final title =
-                                      (e.child as Text).data ?? translate('Option');
-                                  return GoldSwitchRow(
-                                    title: title,
-                                    value: cursorValues[idx],
-                                    onChanged: e.onChanged == null
-                                        ? null
-                                        : (v) {
-                                            e.onChanged!(v);
-                                            setSheetState(
-                                                () => cursorValues[idx] = v);
-                                          },
-                                  );
-                                }).toList(),
-                              ),
-                            ),
-                          ],
-
-                          // Display, Audio, Clipboard & Session toggles
-                          if (displayToggles.isNotEmpty || privacyModeList.length == 1) ...[
-                            const SizedBox(height: 8),
-                            GoldSectionCard(
-                              title: translate('Session & Audio'),
-                              child: Column(
-                                children: [
-                                  ...displayToggles.asMap().entries.map((entry) {
-                                    final idx = entry.key;
-                                    final e = entry.value;
-                                    final title = _toggleTitle(e);
-                                    return GoldSwitchRow(
-                                      title: title,
-                                      icon: _toggleIcon(title),
-                                      value: displayValues[idx],
-                                      onChanged: e.onChanged == null
-                                          ? null
-                                          : (v) {
-                                              e.onChanged!(v);
-                                              setSheetState(
-                                                  () => displayValues[idx] = v);
-                                            },
-                                    );
-                                  }),
-                                  if (privacyModeList.length == 1)
-                                    GoldSwitchRow(
-                                      title: translate('Privacy mode'),
-                                      icon: Icons.shield_outlined,
-                                      value: privacyValues[0],
-                                      onChanged: privacyModeList[0].onChanged == null
-                                          ? null
-                                          : (v) {
-                                              privacyModeList[0].onChanged!(v);
-                                              setSheetState(
-                                                  () => privacyValues[0] = v);
-                                            },
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ],
-
-                          if (privacyModeList.length > 1) ...[
-                            const SizedBox(height: 8),
-                            GoldSectionCard(
-                              child: ListTile(
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                    if (resolution != null || virtualDisplay != null) ...[
+                      GoldSectionCard(
+                        child: Column(
+                          children: [
+                            if (resolution != null)
+                              ListTile(
                                 dense: true,
-                                leading: Icon(Icons.shield_outlined,
-                                    color: muted, size: 20),
+                                leading: Icon(Icons.aspect_ratio_rounded,
+                                    color: muted, size: 19),
                                 title: Text(
-                                  translate('Privacy mode'),
-                                  style: TextStyle(color: fg, fontSize: 14.5),
+                                  translate('Resolution'),
+                                  style: TextStyle(color: fg, fontSize: 14),
                                 ),
                                 trailing: Icon(Icons.chevron_right_rounded,
                                     color: muted),
                                 onTap: () {
-                                  Navigator.of(ctx).pop();
-                                  mobile_dialog.setPrivacyModeDialog(
-                                      ffi.dialogManager,
-                                      privacyModeList,
-                                      privacyModeState);
+                                  widget.onClose();
+                                  resolution.onPressed?.call();
                                 },
+                              ),
+                            if (virtualDisplay != null)
+                              ListTile(
+                                dense: true,
+                                leading: Icon(Icons.desktop_windows_outlined,
+                                    color: muted, size: 19),
+                                title: Text(
+                                  translate('Virtual display'),
+                                  style: TextStyle(color: fg, fontSize: 14),
+                                ),
+                                trailing: Icon(Icons.chevron_right_rounded,
+                                    color: muted),
+                                onTap: () {
+                                  widget.onClose();
+                                  virtualDisplay.onPressed?.call();
+                                },
+                              ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                    GoldSectionCard(
+                      title: translate('View & Zoom'),
+                      child: Column(
+                        children: [
+                          for (final e in _viewStyleRadios)
+                            _goldRadioTile(
+                              ctx: context,
+                              label: (e.child as Text).data ?? '',
+                              selected: _selectedViewStyle == e.value,
+                              onTap: e.onChanged == null
+                                  ? null
+                                  : () {
+                                      e.onChanged!(e.value);
+                                      setState(
+                                          () => _selectedViewStyle = e.value);
+                                    },
+                            ),
+                          if (_selectedViewStyle == kRemoteViewStyleCustom)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
+                              child: MobileCustomScaleControls(ffi: ffi),
+                            ),
+                          const Divider(height: 1),
+                          GoldSwitchRow(
+                            title: translate('Lock canvas'),
+                            icon: Icons.lock_outline_rounded,
+                            value: ffi.canvasModel.locked,
+                            onChanged: (v) {
+                              ffi.canvasModel.setLocked(v);
+                              setState(() {});
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    GoldSectionCard(
+                      title: translate('Video & Codec'),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (final e in _imageQualityRadios)
+                            _goldRadioTile(
+                              ctx: context,
+                              label: (e.child as Text).data ?? '',
+                              selected: _selectedQuality == e.value,
+                              onTap: e.onChanged == null
+                                  ? null
+                                  : () {
+                                      e.onChanged!(e.value);
+                                      setState(
+                                          () => _selectedQuality = e.value);
+                                    },
+                            ),
+                          const Divider(height: 1),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  translate('Frame Rate (Thermal)'),
+                                  style: TextStyle(
+                                    color: muted,
+                                    fontSize: 12.0,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 6,
+                                  children: [
+                                    for (final option in const [
+                                      ('30', '30 FPS (Cool)'),
+                                      ('60', '60 FPS (Smooth)'),
+                                    ])
+                                      ChoiceChip(
+                                        label: Text(option.$2),
+                                        selected: _selectedFps == option.$1,
+                                        selectedColor: accent,
+                                        backgroundColor:
+                                            GoldTheme.elevated(context),
+                                        labelStyle: TextStyle(
+                                          color: _selectedFps == option.$1
+                                              ? Colors.white
+                                              : fg,
+                                          fontSize: 12.0,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                        side: BorderSide(
+                                          color: _selectedFps == option.$1
+                                              ? accent
+                                              : GoldTheme.border(context),
+                                        ),
+                                        onSelected: (v) async {
+                                          if (!v) return;
+                                          setState(
+                                              () => _selectedFps = option.$1);
+                                          await bind.sessionSetCustomFps(
+                                            sessionId: sessionId,
+                                            fps: int.parse(option.$1),
+                                          );
+                                        },
+                                      ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (_codecRadios.isNotEmpty) ...[
+                            const Divider(height: 1),
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    translate('Codec'),
+                                    style: TextStyle(
+                                      color: muted,
+                                      fontSize: 12.0,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 6,
+                                    children: _codecRadios.map((e) {
+                                      final selected =
+                                          _selectedCodec == e.value;
+                                      final enabled = e.onChanged != null;
+                                      return ChoiceChip(
+                                        label:
+                                            Text((e.child as Text).data ?? ''),
+                                        selected: selected,
+                                        selectedColor: accent,
+                                        backgroundColor:
+                                            GoldTheme.elevated(context),
+                                        labelStyle: TextStyle(
+                                          color: !enabled
+                                              ? muted
+                                              : (selected ? Colors.white : fg),
+                                          fontSize: 12.0,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                        side: BorderSide(
+                                          color: selected
+                                              ? accent
+                                              : GoldTheme.border(context),
+                                        ),
+                                        onSelected: !enabled
+                                            ? null
+                                            : (_) {
+                                                e.onChanged!(e.value);
+                                                setState(() =>
+                                                    _selectedCodec = e.value);
+                                              },
+                                      );
+                                    }).toList(),
+                                  ),
+                                ],
                               ),
                             ),
                           ],
                         ],
                       ),
                     ),
-                  ),
+                    if (keyboardModeWidgets.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      GoldSectionCard(
+                        title: translate('Input & Keyboard'),
+                        child: Column(children: keyboardModeWidgets),
+                      ),
+                    ],
+                    if (_cursorToggles.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      GoldSectionCard(
+                        title: translate('Cursor'),
+                        child: Column(
+                          children: _cursorToggles.asMap().entries.map((entry) {
+                            final idx = entry.key;
+                            final e = entry.value;
+                            final title =
+                                (e.child as Text).data ?? translate('Option');
+                            return GoldSwitchRow(
+                              title: title,
+                              value: _cursorValues[idx],
+                              onChanged: e.onChanged == null
+                                  ? null
+                                  : (v) {
+                                      e.onChanged!(v);
+                                      setState(() => _cursorValues[idx] = v);
+                                    },
+                            );
+                          }).toList(),
+                        ),
+                      ),
+                    ],
+                    if (_displayToggles.isNotEmpty ||
+                        _privacyModeList.length == 1) ...[
+                      const SizedBox(height: 8),
+                      GoldSectionCard(
+                        title: translate('Session & Audio'),
+                        child: Column(
+                          children: [
+                            ..._displayToggles.asMap().entries.map((entry) {
+                              final idx = entry.key;
+                              final e = entry.value;
+                              final title = _toggleTitle(e);
+                              return GoldSwitchRow(
+                                title: title,
+                                icon: _toggleIcon(title),
+                                value: _displayValues[idx],
+                                onChanged: e.onChanged == null
+                                    ? null
+                                    : (v) {
+                                        e.onChanged!(v);
+                                        setState(() => _displayValues[idx] = v);
+                                      },
+                              );
+                            }),
+                            if (_privacyModeList.length == 1)
+                              GoldSwitchRow(
+                                title: translate('Privacy mode'),
+                                icon: Icons.shield_outlined,
+                                value: _privacyValues[0],
+                                onChanged: _privacyModeList[0].onChanged == null
+                                    ? null
+                                    : (v) {
+                                        _privacyModeList[0].onChanged!(v);
+                                        setState(() => _privacyValues[0] = v);
+                                      },
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    if (_privacyModeList.length > 1) ...[
+                      const SizedBox(height: 8),
+                      GoldSectionCard(
+                        child: ListTile(
+                          dense: true,
+                          leading: Icon(Icons.shield_outlined,
+                              color: muted, size: 20),
+                          title: Text(
+                            translate('Privacy mode'),
+                            style: TextStyle(color: fg, fontSize: 14.5),
+                          ),
+                          trailing:
+                              Icon(Icons.chevron_right_rounded, color: muted),
+                          onTap: () {
+                            widget.onClose();
+                            mobile_dialog.setPrivacyModeDialog(
+                                ffi.dialogManager,
+                                _privacyModeList,
+                                privacyModeState);
+                          },
+                        ),
+                      ),
+                    ],
+                  ],
                 ],
               ),
             ),
-          );
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Embeddable Actions panel adapted for both portrait and landscape mobile screens.
+class GoldActionsPanel extends StatefulWidget {
+  final String id;
+  final FFI ffi;
+  final String? password;
+  final bool? isSharedPassword;
+  final bool? forceRelay;
+  final VoidCallback onClose;
+  final VoidCallback onOpenChat;
+  final VoidCallback onOpenVoiceCall;
+
+  const GoldActionsPanel({
+    super.key,
+    required this.id,
+    required this.ffi,
+    this.password,
+    this.isSharedPassword,
+    this.forceRelay,
+    required this.onClose,
+    required this.onOpenChat,
+    required this.onOpenVoiceCall,
+  });
+
+  @override
+  State<GoldActionsPanel> createState() => _GoldActionsPanelState();
+}
+
+class _GoldActionsPanelState extends State<GoldActionsPanel> {
+  Future<void> _confirmAndOpenFileTransfer() async {
+    final id = widget.id;
+    final sessionId = widget.ffi.sessionId;
+    final loginMethod = bind.sessionGetCommonSync(
+            sessionId: sessionId, key: 'login_method', param: '') ??
+        '';
+    final connToken = bind.sessionGetConnToken(sessionId: sessionId);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(translate('Transfer file')),
+        content: Text(translate(
+            'Opening File Transfer on mobile will close the active desktop view. Continue?')),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text(translate('Cancel')),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(translate('OK')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    widget.onClose();
+    final nav = Navigator.of(context);
+    unawaited(bind.sessionClose(sessionId: sessionId));
+    nav.pop();
+    connect(
+      nav.context,
+      id,
+      loginMethod: loginMethod,
+      password: widget.password,
+      isSharedPassword: widget.isSharedPassword,
+      forceRelay: widget.forceRelay ?? false,
+      isFileTransfer: true,
+      connToken: connToken,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ffi = widget.ffi;
+    final id = widget.id;
+    final pi = ffi.ffiModel.pi;
+    final sessionId = ffi.sessionId;
+    final perms = ffi.ffiModel.permissions;
+    final isDefaultConn = ffi.connType == ConnType.defaultConn;
+    final isWaylandPeer = pi.platform == kPeerPlatformLinux && pi.isWayland;
+    final menus = toolbarControls(context, id, ffi);
+    final muted = GoldTheme.muted(context);
+    final accent = GoldTheme.accent(context);
+    final size = MediaQuery.of(context).size;
+    final isLandscape = size.width > size.height;
+
+    final tiles = <Widget>[
+      GoldActionTile(
+        icon: Icons.chat_bubble_outline_rounded,
+        label: translate('Chat'),
+        showBadge: ffi.chatModel.mobileUnreadSum.value > 0,
+        onTap: () {
+          widget.onClose();
+          widget.onOpenChat();
         },
+      ),
+      GoldActionTile(
+        icon: Icons.phone_in_talk_outlined,
+        label: translate('Voice call'),
+        active: ffi.chatModel.voiceCallStatus.value == VoiceCallStatus.connected,
+        onTap: () {
+          widget.onClose();
+          widget.onOpenVoiceCall();
+        },
+      ),
+      if (isDefaultConn)
+        GoldActionTile(
+          icon: Icons.folder_open_rounded,
+          label: translate('Transfer file'),
+          onTap: () => unawaited(_confirmAndOpenFileTransfer()),
+        ),
+      if (isDefaultConn)
+        GoldActionTile(
+          icon: Icons.terminal_rounded,
+          label: translate('Terminal'),
+          onTap: () {
+            final connToken = bind.sessionGetConnToken(sessionId: sessionId);
+            final loginMethod = bind.sessionGetCommonSync(
+                    sessionId: sessionId, key: 'login_method', param: '') ??
+                '';
+            widget.onClose();
+            connect(
+              context,
+              id,
+              loginMethod: loginMethod,
+              password: widget.password,
+              isSharedPassword: widget.isSharedPassword,
+              forceRelay: widget.forceRelay ?? false,
+              isTerminal: true,
+              connToken: connToken,
+            );
+          },
+        ),
+      GoldActionTile(
+        icon: Icons.screen_rotation_rounded,
+        label: translate('Refresh'),
+        onTap: () {
+          sessionRefreshVideo(sessionId, pi);
+          widget.onClose();
+        },
+      ),
+      GoldActionTile(
+        icon: Icons.crop_free_rounded,
+        label: translate('Reset canvas'),
+        onTap: () {
+          ffi.cursorModel.reset();
+          widget.onClose();
+        },
+      ),
+      if (isDefaultConn &&
+          pi.platform != kPeerPlatformAndroid &&
+          perms['keyboard'] != false)
+        GoldActionTile(
+          icon: Icons.content_paste_rounded,
+          label: translate('Send clipboard'),
+          onTap: () async {
+            widget.onClose();
+            final data = await Clipboard.getData(Clipboard.kTextPlain);
+            if (data?.text != null && data!.text!.isNotEmpty) {
+              bind.sessionInputString(
+                  sessionId: sessionId, value: data.text!);
+            }
+          },
+        ),
+      if (isDefaultConn && !ffi.ffiModel.viewOnly && ffi.ffiModel.keyboard)
+        GoldActionTile(
+          icon: Icons.lock_rounded,
+          label: translate('Lock screen'),
+          onTap: () {
+            bind.sessionLockScreen(sessionId: sessionId);
+            widget.onClose();
+          },
+        ),
+      if (isDefaultConn &&
+          !ffi.ffiModel.viewOnly &&
+          ffi.ffiModel.keyboard &&
+          (pi.platform == kPeerPlatformLinux || pi.sasEnabled))
+        GoldActionTile(
+          icon: Icons.keyboard_command_key_rounded,
+          label: 'Ctrl+Alt+Del',
+          onTap: () {
+            bind.sessionCtrlAltDel(sessionId: sessionId);
+            widget.onClose();
+          },
+        ),
+      GoldActionTile(
+        icon: Icons.fiber_manual_record_rounded,
+        label: ffi.recordingModel.start
+            ? translate('Stop recording')
+            : translate('Record'),
+        active: ffi.recordingModel.start,
+        destructive: ffi.recordingModel.start,
+        onTap: () {
+          ffi.recordingModel.toggle();
+          setState(() {});
+        },
+      ),
+      if (ffi.ffiModel.isPeerAndroid)
+        GoldActionTile(
+          icon: Icons.android_rounded,
+          label: translate('Android controls'),
+          onTap: () {
+            widget.onClose();
+            ffi.dialogManager.toggleMobileActionsOverlay(ffi: ffi);
+          },
+        ),
+      if (pi.platform == kPeerPlatformAndroid &&
+          ffi.ffiModel.keyboard &&
+          versionCmp(pi.version, '1.2.7') >= 0) ...[
+        GoldActionTile(
+          icon: Icons.arrow_back_rounded,
+          label: translate('Back'),
+          onTap: () {
+            ffi.inputModel.onMobileBack();
+            widget.onClose();
+          },
+        ),
+        GoldActionTile(
+          icon: Icons.home_outlined,
+          label: translate('Home'),
+          onTap: () {
+            ffi.inputModel.onMobileHome();
+            widget.onClose();
+          },
+        ),
+        GoldActionTile(
+          icon: Icons.apps_rounded,
+          label: translate('Apps'),
+          onTap: () {
+            ffi.inputModel.onMobileApps();
+            widget.onClose();
+          },
+        ),
+        GoldActionTile(
+          icon: Icons.volume_up_rounded,
+          label: translate('Volume up'),
+          onTap: () => ffi.inputModel.onMobileVolumeUp(),
+        ),
+        GoldActionTile(
+          icon: Icons.volume_down_rounded,
+          label: translate('Volume down'),
+          onTap: () => ffi.inputModel.onMobileVolumeDown(),
+        ),
+        GoldActionTile(
+          icon: Icons.power_settings_new_rounded,
+          label: translate('Power'),
+          destructive: true,
+          onTap: () {
+            ffi.inputModel.onMobilePower();
+            widget.onClose();
+          },
+        ),
+      ],
+    ];
+
+    return Container(
+      decoration: BoxDecoration(
+        color: GoldTheme.isDark(context) ? GoldTheme.darkBg : GoldTheme.lightBg,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: GoldTheme.border(context), width: 1),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x4D000000),
+            blurRadius: 24,
+            offset: Offset(0, 8),
+          ),
+        ],
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          GoldSheetHeader(
+            title: translate('Actions'),
+            subtitle: pi.platform,
+            onClose: widget.onClose,
+          ),
+          const Divider(height: 1),
+          Flexible(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  GridView.count(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    crossAxisCount: isLandscape ? 6 : 4,
+                    mainAxisSpacing: 8,
+                    crossAxisSpacing: 8,
+                    childAspectRatio: isLandscape ? 1.25 : 1.0,
+                    children: tiles,
+                  ),
+                  if (menus.any((m) => m.onPressed != null)) ...[
+                    const SizedBox(height: 12),
+                    GoldSectionCard(
+                      title: translate('System & Security'),
+                      child: Column(
+                        children: menus
+                            .where((m) => !m.divider && m.onPressed != null)
+                            .map((m) {
+                          final label = _extractMenuLabel(m.child);
+                          return ListTile(
+                            dense: true,
+                            leading: Icon(
+                              _menuIcon(label),
+                              size: 19,
+                              color: accent,
+                            ),
+                            title: m.child,
+                            trailing: m.trailingIcon ??
+                                Icon(Icons.chevron_right_rounded,
+                                    color: muted, size: 20),
+                            onTap: () {
+                              widget.onClose();
+                              m.onPressed!.call();
+                            },
+                          );
+                        }).toList(),
+                      ),
+                    ),
+                  ],
+                  if (isWaylandPeer) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      translate('wayland-keyboard-input-reset-choice-tip'),
+                      style: TextStyle(color: muted, fontSize: 11.5),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Thin dialog wrapper for callers outside RemotePage's popover stack.
+Future<void> showGoldDisplaySheet(
+  BuildContext context,
+  String id,
+  FFI ffi,
+) async {
+  await showDialog<void>(
+    context: context,
+    barrierColor: Colors.black38,
+    builder: (ctx) => Center(
+      child: Material(
+        color: Colors.transparent,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: 420,
+            maxHeight: MediaQuery.of(ctx).size.height * 0.85,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: GoldDisplayPanel(
+              id: id,
+              ffi: ffi,
+              onClose: () => Navigator.of(ctx).pop(),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+/// Thin dialog wrapper for callers outside RemotePage's popover stack.
+Future<void> showGoldActionsSheet(
+  BuildContext context,
+  String id,
+  FFI ffi, {
+  String? password,
+  bool? isSharedPassword,
+  bool? forceRelay,
+  required VoidCallback onOpenChat,
+  required VoidCallback onOpenVoiceCall,
+}) async {
+  await showDialog<void>(
+    context: context,
+    barrierColor: Colors.black38,
+    builder: (ctx) {
+      final size = MediaQuery.of(ctx).size;
+      final isLandscape = size.width > size.height;
+      return Center(
+        child: Material(
+          color: Colors.transparent,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: isLandscape ? 540 : 390,
+              maxHeight: size.height * 0.85,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: GoldActionsPanel(
+                id: id,
+                ffi: ffi,
+                password: password,
+                isSharedPassword: isSharedPassword,
+                forceRelay: forceRelay,
+                onClose: () => Navigator.of(ctx).pop(),
+                onOpenChat: onOpenChat,
+                onOpenVoiceCall: onOpenVoiceCall,
+              ),
+            ),
+          ),
+        ),
       );
     },
   );
@@ -570,7 +1219,7 @@ Widget _goldRadioTile({
   return InkWell(
     onTap: onTap,
     child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       child: Row(
         children: [
           Container(
@@ -579,7 +1228,11 @@ Widget _goldRadioTile({
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               border: Border.all(
-                color: selected ? accent : (onTap == null ? muted.withOpacity(0.4) : const Color(0xFF9CA3AF)),
+                color: selected
+                    ? accent
+                    : (onTap == null
+                        ? muted.withOpacity(0.4)
+                        : const Color(0xFF9CA3AF)),
                 width: selected ? 2.0 : 1.5,
               ),
             ),
@@ -601,7 +1254,7 @@ Widget _goldRadioTile({
               label,
               style: TextStyle(
                 color: onTap == null ? muted : fg,
-                fontSize: 14.5,
+                fontSize: 14.0,
                 fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
               ),
             ),
@@ -612,311 +1265,9 @@ Widget _goldRadioTile({
   );
 }
 
-/// Shows the RustDesk Gold Actions bottom sheet: thumb-reachable grid restoring
-/// Chat, Voice Call, Transfer File, Terminal, Android Controls, Recording,
-/// Clipboard, Session Lock, plus System & Security commands.
-Future<void> showGoldActionsSheet(
-  BuildContext context,
-  String id,
-  FFI ffi, {
-  required VoidCallback onOpenChat,
-  required VoidCallback onOpenVoiceCall,
-}) async {
-  final pi = ffi.ffiModel.pi;
-  final sessionId = ffi.sessionId;
-  final perms = ffi.ffiModel.permissions;
-  final isDefaultConn = ffi.connType == ConnType.defaultConn;
-  final isWaylandPeer = pi.platform == kPeerPlatformLinux && pi.isWayland;
-  final menus = toolbarControls(context, id, ffi);
-
-  await showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    backgroundColor: Colors.transparent,
-    builder: (sheetCtx) {
-      return StatefulBuilder(
-        builder: (ctx, setSheetState) {
-          final muted = GoldTheme.muted(ctx);
-          final accent = GoldTheme.accent(ctx);
-          final maxH = MediaQuery.of(ctx).size.height * 0.82;
-
-          final tiles = <Widget>[
-            GoldActionTile(
-              icon: Icons.chat_bubble_outline_rounded,
-              label: translate('Chat'),
-              showBadge: ffi.chatModel.mobileUnreadSum.value > 0,
-              onTap: () {
-                Navigator.of(ctx).pop();
-                onOpenChat();
-              },
-            ),
-            GoldActionTile(
-              icon: Icons.phone_in_talk_outlined,
-              label: translate('Voice call'),
-              active: ffi.chatModel.voiceCallStatus.value ==
-                  VoiceCallStatus.connected,
-              onTap: () {
-                Navigator.of(ctx).pop();
-                onOpenVoiceCall();
-              },
-            ),
-            if (isDefaultConn)
-              GoldActionTile(
-                icon: Icons.folder_open_rounded,
-                label: translate('Transfer file'),
-                onTap: () {
-                  Navigator.of(ctx).pop();
-                  final connToken = bind.sessionGetConnToken(sessionId: sessionId);
-                  connect(context, id,
-                      loginMethod: bind.sessionGetCommonSync(
-                              sessionId: sessionId,
-                              key: 'login_method',
-                              param: '') ??
-                          '',
-                      isFileTransfer: true,
-                      connToken: connToken);
-                },
-              ),
-            if (isDefaultConn)
-              GoldActionTile(
-                icon: Icons.terminal_rounded,
-                label: translate('Terminal'),
-                onTap: () {
-                  Navigator.of(ctx).pop();
-                  final connToken = bind.sessionGetConnToken(sessionId: sessionId);
-                  connect(context, id,
-                      loginMethod: bind.sessionGetCommonSync(
-                              sessionId: sessionId,
-                              key: 'login_method',
-                              param: '') ??
-                          '',
-                      isTerminal: true,
-                      connToken: connToken);
-                },
-              ),
-            GoldActionTile(
-              icon: Icons.screen_rotation_rounded,
-              label: translate('Refresh'),
-              onTap: () {
-                sessionRefreshVideo(sessionId, pi);
-                Navigator.of(ctx).pop();
-              },
-            ),
-            GoldActionTile(
-              icon: Icons.crop_free_rounded,
-              label: translate('Reset canvas'),
-              onTap: () {
-                ffi.cursorModel.reset();
-                Navigator.of(ctx).pop();
-              },
-            ),
-            if (isDefaultConn &&
-                pi.platform != kPeerPlatformAndroid &&
-                perms['keyboard'] != false)
-              GoldActionTile(
-                icon: Icons.content_paste_rounded,
-                label: translate('Send clipboard'),
-                onTap: () async {
-                  Navigator.of(ctx).pop();
-                  final data = await Clipboard.getData(Clipboard.kTextPlain);
-                  if (data?.text != null && data!.text!.isNotEmpty) {
-                    bind.sessionInputString(
-                        sessionId: sessionId, value: data.text!);
-                  }
-                },
-              ),
-            if (isDefaultConn && !ffi.ffiModel.viewOnly && ffi.ffiModel.keyboard)
-              GoldActionTile(
-                icon: Icons.lock_rounded,
-                label: translate('Lock screen'),
-                onTap: () {
-                  bind.sessionLockScreen(sessionId: sessionId);
-                  Navigator.of(ctx).pop();
-                },
-              ),
-            if (isDefaultConn &&
-                !ffi.ffiModel.viewOnly &&
-                ffi.ffiModel.keyboard &&
-                (pi.platform == kPeerPlatformLinux || pi.sasEnabled))
-              GoldActionTile(
-                icon: Icons.keyboard_command_key_rounded,
-                label: 'Ctrl+Alt+Del',
-                onTap: () {
-                  bind.sessionCtrlAltDel(sessionId: sessionId);
-                  Navigator.of(ctx).pop();
-                },
-              ),
-            GoldActionTile(
-              icon: Icons.fiber_manual_record_rounded,
-              label: ffi.recordingModel.start
-                  ? translate('Stop recording')
-                  : translate('Record'),
-              active: ffi.recordingModel.start,
-              destructive: ffi.recordingModel.start,
-              onTap: () {
-                ffi.recordingModel.toggle();
-                setSheetState(() {});
-              },
-            ),
-            if (ffi.ffiModel.isPeerAndroid)
-              GoldActionTile(
-                icon: Icons.android_rounded,
-                label: translate('Android controls'),
-                onTap: () {
-                  Navigator.of(ctx).pop();
-                  ffi.dialogManager.toggleMobileActionsOverlay(ffi: ffi);
-                },
-              ),
-            if (pi.platform == kPeerPlatformAndroid &&
-                ffi.ffiModel.keyboard &&
-                versionCmp(pi.version, '1.2.7') >= 0) ...[
-              GoldActionTile(
-                icon: Icons.arrow_back_rounded,
-                label: translate('Back'),
-                onTap: () {
-                  ffi.inputModel.onMobileBack();
-                  Navigator.of(ctx).pop();
-                },
-              ),
-              GoldActionTile(
-                icon: Icons.home_outlined,
-                label: translate('Home'),
-                onTap: () {
-                  ffi.inputModel.onMobileHome();
-                  Navigator.of(ctx).pop();
-                },
-              ),
-              GoldActionTile(
-                icon: Icons.apps_rounded,
-                label: translate('Apps'),
-                onTap: () {
-                  ffi.inputModel.onMobileApps();
-                  Navigator.of(ctx).pop();
-                },
-              ),
-              GoldActionTile(
-                icon: Icons.volume_up_rounded,
-                label: translate('Volume up'),
-                onTap: () {
-                  ffi.inputModel.onMobileVolumeUp();
-                },
-              ),
-              GoldActionTile(
-                icon: Icons.volume_down_rounded,
-                label: translate('Volume down'),
-                onTap: () {
-                  ffi.inputModel.onMobileVolumeDown();
-                },
-              ),
-              GoldActionTile(
-                icon: Icons.power_settings_new_rounded,
-                label: translate('Power'),
-                destructive: true,
-                onTap: () {
-                  ffi.inputModel.onMobilePower();
-                  Navigator.of(ctx).pop();
-                },
-              ),
-            ],
-          ];
-
-          return SafeArea(
-            top: false,
-            child: Container(
-              constraints: BoxConstraints(maxHeight: maxH),
-              decoration: BoxDecoration(
-                color: GoldTheme.isDark(ctx) ? GoldTheme.darkBg : GoldTheme.lightBg,
-                borderRadius: const BorderRadius.vertical(
-                  top: Radius.circular(20),
-                ),
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    margin: const EdgeInsets.only(top: 10),
-                    width: 38,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: muted.withOpacity(0.35),
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                  GoldSheetHeader(
-                    title: translate('Actions'),
-                    subtitle: pi.platform,
-                    onClose: () => Navigator.of(ctx).pop(),
-                  ),
-                  const Divider(height: 1),
-                  Flexible(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(14, 12, 14, 18),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          GridView.count(
-                            shrinkWrap: true,
-                            physics: const NeverScrollableScrollPhysics(),
-                            crossAxisCount: 4,
-                            mainAxisSpacing: 8,
-                            crossAxisSpacing: 8,
-                            childAspectRatio: 0.95,
-                            children: tiles,
-                          ),
-                          if (menus.any((m) => m.onPressed != null)) ...[
-                            const SizedBox(height: 14),
-                            GoldSectionCard(
-                              title: translate('System & Security'),
-                              child: Column(
-                                children: menus
-                                    .where((m) => !m.divider && m.onPressed != null)
-                                    .map((m) {
-                                  final label = _extractMenuLabel(m.child);
-                                  return ListTile(
-                                    dense: true,
-                                    leading: Icon(
-                                      _menuIcon(label),
-                                      size: 19,
-                                      color: accent,
-                                    ),
-                                    title: m.child,
-                                    trailing: m.trailingIcon ??
-                                        Icon(Icons.chevron_right_rounded,
-                                            color: muted, size: 20),
-                                    onTap: () {
-                                      Navigator.of(ctx).pop();
-                                      m.onPressed!.call();
-                                    },
-                                  );
-                                }).toList(),
-                              ),
-                            ),
-                          ],
-                          if (isWaylandPeer) ...[
-                            const SizedBox(height: 8),
-                            Text(
-                              translate('wayland-keyboard-input-reset-choice-tip'),
-                              style: TextStyle(color: muted, fontSize: 11.5),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      );
-    },
-  );
-}
-
 String _extractMenuLabel(Widget child) {
   if (child is Text) return translate(child.data ?? '');
   if (child is Obx) {
-    // Fallback for Obx(Text(...)) items like Block/Unblock input.
     return translate('Block user input');
   }
   if (child is Row) {

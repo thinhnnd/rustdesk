@@ -34,8 +34,27 @@ const int _kInputTimerIntervalMillis = 155;
 Size _getSafeAreaSize(BuildContext context) {
   final size = MediaQuery.of(context).size;
   final padding = MediaQueryData.fromView(View.of(context)).padding;
+  final isLandscape = size.width > size.height;
+  if (isLandscape) {
+    return Size(size.width, size.height - padding.top);
+  }
   return Size(
       size.width - padding.left - padding.right, size.height - padding.top);
+}
+
+Offset _computeWheelPosition(BuildContext context) {
+  final size = MediaQuery.of(context).size;
+  final viewPadding = MediaQueryData.fromView(View.of(context)).padding;
+  final isLandscape = size.width > size.height;
+  final rightMargin = isLandscape
+      ? max(8.0, min(viewPadding.right * 0.35, 18.0))
+      : _kSpaceToHorizontalEdge;
+  final usableHeight = size.height - (isLandscape ? 0.0 : viewPadding.top);
+  final topOffset = isLandscape ? 0.0 : viewPadding.top * 0.5;
+  return Offset(
+    size.width - _wheelWidth - rightMargin,
+    topOffset + (usableHeight - _wheelHeight) / 2,
+  );
 }
 
 class FloatingMouseWidgets extends StatefulWidget {
@@ -151,12 +170,8 @@ class _FloatingWheelState extends State<FloatingWheel> {
   }
 
   void _resetPosition() {
-    final size = _getSafeAreaSize(context);
     setState(() {
-      _position = Offset(
-        size.width - _wheelWidth - _kSpaceToHorizontalEdge,
-        (size.height - _wheelHeight) / 2,
-      );
+      _position = _computeWheelPosition(context);
       _isInitialized = true;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -514,10 +529,16 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
   }
 
   double _getOffsetX(double w) {
+    final media = MediaQuery.of(context);
+    final isLandscape = media.size.width > media.size.height;
+    final viewPadding = MediaQueryData.fromView(View.of(context)).padding;
+    final leftBase = isLandscape
+        ? max(14.0, min(viewPadding.left * 0.4, 24.0))
+        : 14.0;
     if (_isLeft) {
-      return 14.0;
+      return leftBase;
     } else {
-      return 14.0 + _kLeftRightButtonWidth + _kSpaceBetweenLeftRightButtons;
+      return leftBase + _kLeftRightButtonWidth + _kSpaceBetweenLeftRightButtons;
     }
   }
 

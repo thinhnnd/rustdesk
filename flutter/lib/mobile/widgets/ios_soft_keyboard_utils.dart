@@ -3,6 +3,11 @@ import 'dart:async';
 /// Local option key controlling UVieMac/Electron keystroke pacing on macOS peers.
 const String kOptionMacOsImePacing = 'macos-ime-pacing';
 
+/// Clean whitespace sentinel for iOS soft keyboard input buffering.
+/// Spaces provide a natural word boundary for Vietnamese Telex/VNI keyboards
+/// without gluing digits onto the first typed word.
+const String kIosSoftKeyboardSentinel = '                                ';
+
 /// Pause after deleting composing characters on macOS before typing replacements.
 const Duration kMacOsSoftKeyPostDeleteSettle = Duration(milliseconds: 40);
 
@@ -15,6 +20,21 @@ class SoftKeyboardTextDiff {
     required this.deleteCount,
     required this.insertedText,
   });
+}
+
+/// Guards against rogue selection jumps in the hidden iOS text buffer replaying
+/// dozens of stale backspaces into remote address bars or editors.
+SoftKeyboardTextDiff clampSoftKeyboardDiff(
+  SoftKeyboardTextDiff diff, {
+  int maxDelete = 16,
+}) {
+  if (diff.deleteCount <= maxDelete) {
+    return diff;
+  }
+  return SoftKeyboardTextDiff(
+    deleteCount: 0,
+    insertedText: diff.insertedText,
+  );
 }
 
 /// Computes the prefix diff between [oldValue] and [newValue] without relying

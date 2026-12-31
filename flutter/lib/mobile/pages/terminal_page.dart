@@ -171,7 +171,7 @@ class _TerminalPageState extends State<TerminalPage>
     // Auto-close connection when shell exits
     _terminalModel.onClosed = () {
       if (mounted) {
-        closeConnection(id: widget.id);
+        _exitTerminalPage();
       }
     };
 
@@ -194,7 +194,7 @@ class _TerminalPageState extends State<TerminalPage>
     // Initialize terminal connection
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _ffi.dialogManager
-          .showLoading(translate('Connecting...'), onCancel: closeConnection);
+          .showLoading(translate('Connecting...'), onCancel: _exitTerminalPage);
 
       if (_showTerminalExtraKeys) {
         _updateKeyboardHeight();
@@ -333,6 +333,15 @@ class _TerminalPageState extends State<TerminalPage>
     controller.close();
   }
 
+  void _exitTerminalPage() {
+    _ffi.dialogManager.dismissAll();
+    if (mounted && Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    } else {
+      closeConnection(id: widget.id);
+    }
+  }
+
   @override
   void dispose() {
     // Unregister terminal model from FFI
@@ -416,7 +425,7 @@ class _TerminalPageState extends State<TerminalPage>
     super.build(context);
     return WillPopScope(
       onWillPop: () async {
-        clientClose(sessionId, _ffi);
+        _exitTerminalPage();
         return false; // Prevent default back behavior
       },
       child: buildBody(),
@@ -510,7 +519,7 @@ class _TerminalPageState extends State<TerminalPage>
                     ..onEnd = (details) {
                       // Check if swipe started from left edge and moved right
                       if (_swipeStartX < edgeThreshold && (_swipeCurrentX - _swipeStartX) > swipeThreshold) {
-                        clientClose(sessionId, _ffi);
+                        _exitTerminalPage();
                       }
                       _swipeStartX = 0;
                       _swipeCurrentX = 0;
@@ -557,7 +566,7 @@ class _TerminalPageState extends State<TerminalPage>
               child: InkWell(
                 customBorder: const CircleBorder(),
                 onTap: () {
-                  clientClose(sessionId, _ffi);
+                  _exitTerminalPage();
                 },
                 child: Tooltip(
                   message: translate('Close'),
