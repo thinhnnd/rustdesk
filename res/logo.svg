@@ -1,1 +1,29 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xml:space="preserve" width="26" height="26" style="isolation:isolate" viewBox="66.993 897.484 26 26"><defs><linearGradient xlink:href="#a" id="b" x1=".148" x2=".845" y1=".851" y2=".154" gradientTransform="matrix(26.00048 0 0 25.99935 66.993 897.485)" gradientUnits="userSpaceOnUse"/></defs><linearGradient id="a" x1=".148" x2=".845" y1=".851" y2=".154" gradientTransform="matrix(26.301 0 0 26.331 90.674 911.757)" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#b45309" style="stop-color:#d97706;stop-opacity:1"/><stop offset=".5" stop-color="#f59e0b" style="stop-color:#fbbf24;stop-opacity:1"/><stop offset="1" stop-color="#fde047" style="stop-color:#fef08a;stop-opacity:1"/></linearGradient><path fill="url(#a)" d="m89.318 903.552-2.135 2.122c-.376.337-.558.879-.347 1.337 1.422 2.976.882 6.524-1.452 8.856-2.335 2.331-5.887 2.87-8.866 1.449-.439-.197-.954-.03-1.292.312l-2.17 2.167a1.154 1.154 0 0 0 .208 1.81 13.005 13.005 0 0 0 15.91-1.912 12.97 12.97 0 0 0 1.956-15.887 1.154 1.154 0 0 0-1.812-.254zm-18.467-2.305a12.969 12.969 0 0 0-2.02 15.885 1.154 1.154 0 0 0 1.812.254l2.124-2.11c.385-.336.572-.884.359-1.348-1.423-2.976-.884-6.524 1.451-8.856 2.334-2.332 5.887-2.871 8.866-1.45.434.194.942.033 1.281-.3l2.182-2.18a1.152 1.152 0 0 0-.208-1.81 13.009 13.009 0 0 0-15.893 1.973z" style="fill:url(#b);stroke-width:.987988"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bgGrad" x1="120" y1="80" x2="904" y2="944" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#222736"/>
+      <stop offset="0.45" stop-color="#151822"/>
+      <stop offset="1" stop-color="#0D0F15"/>
+    </linearGradient>
+    <linearGradient id="goldGrad" x1="220" y1="180" x2="804" y2="844" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#F8DE92"/>
+      <stop offset="0.46" stop-color="#D99B26"/>
+      <stop offset="1" stop-color="#9A6309"/>
+    </linearGradient>
+    <linearGradient id="bevelGrad" x1="0" y1="0" x2="1024" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.18"/>
+      <stop offset="0.4" stop-color="#FFFFFF" stop-opacity="0.03"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0.35"/>
+    </linearGradient>
+    <linearGradient id="specGrad" x1="220" y1="180" x2="760" y2="760" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFF4CC" stop-opacity="0.8"/>
+      <stop offset="0.4" stop-color="#F6D782" stop-opacity="0.1"/>
+      <stop offset="1" stop-color="#8C5807" stop-opacity="0.25"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="1024" height="1024" rx="224" ry="224" fill="url(#bgGrad)"/>
+  <rect x="12" y="12" width="1000" height="1000" rx="214" ry="214" fill="none" stroke="url(#bevelGrad)" stroke-width="10"/>
+  <path d="M 716 334 A 276 276 0 1 0 716 690" fill="none" stroke="url(#goldGrad)" stroke-width="88" stroke-linecap="round"/>
+  <path d="M 512 512 H 716" fill="none" stroke="url(#goldGrad)" stroke-width="88" stroke-linecap="round"/>
+  <path d="M 304 376 A 250 250 0 0 1 624 254" fill="none" stroke="url(#specGrad)" stroke-width="16" stroke-linecap="round"/>
+</svg>
