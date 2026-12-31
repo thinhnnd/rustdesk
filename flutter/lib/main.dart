@@ -27,6 +27,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'common.dart';
 import 'consts.dart';
+import 'mobile/orientation_helper.dart';
 import 'mobile/pages/home_page.dart';
 import 'mobile/pages/server_page.dart';
 import 'mobile/widgets/deploy_dialog.dart';
@@ -144,6 +145,9 @@ void runMainApp(bool startService) async {
   await Future.wait([gFFI.abModel.loadCache(), gFFI.groupModel.loadCache()]);
   gFFI.userModel.refreshCurrentUser();
   runApp(App());
+  if (isMobile) {
+    unawaited(applyMobileRotationMode(getMobileRotationMode()));
+  }
   if (isDesktop) {
     McpServerManager.instance.sync();
   }

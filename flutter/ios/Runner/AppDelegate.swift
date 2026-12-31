@@ -5,6 +5,73 @@ import AVFoundation
 @main
 @objc class AppDelegate: FlutterAppDelegate {
   private var rawOrientationToken: Int32 = 0
+  private static let rotationModeKey = "mobile_rotation_mode"
+  private var orientationChannelRegistered = false
+
+  private func currentRotationMode() -> String {
+    return UserDefaults.standard.string(forKey: Self.rotationModeKey) ?? "auto"
+  }
+
+  private func registerOrientationChannel(from window: UIWindow?) {
+    guard !orientationChannelRegistered,
+          let controller = window?.rootViewController as? FlutterViewController else {
+      return
+    }
+    orientationChannelRegistered = true
+    let channel = FlutterMethodChannel(
+      name: "rustdesk/orientation",
+      binaryMessenger: controller.binaryMessenger
+    )
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else {
+        result(nil)
+        return
+      }
+      if call.method == "setRotationMode", let mode = call.arguments as? String {
+        UserDefaults.standard.set(mode, forKey: Self.rotationModeKey)
+        self.applyRotationMode(mode)
+        result(nil)
+      } else {
+        result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  private func applyRotationMode(_ mode: String) {
+    if mode == "portrait" {
+      if #available(iOS 16.0, *) {
+        for scene in UIApplication.shared.connectedScenes {
+          if let windowScene = scene as? UIWindowScene {
+            windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { error in
+              NSLog("Orientation portrait lock error: %@", error.localizedDescription)
+            }
+            for window in windowScene.windows {
+              window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            }
+          }
+        }
+      }
+    } else if mode == "auto" {
+      syncSceneOrientationWithHardware()
+    } else if mode == "system" {
+      if #available(iOS 16.0, *) {
+        for scene in UIApplication.shared.connectedScenes {
+          if let windowScene = scene as? UIWindowScene {
+            for window in windowScene.windows {
+              window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            }
+          }
+        }
+      }
+    }
+  }
+
+  override func application(
+    _ application: UIApplication,
+    supportedInterfaceOrientationsFor window: UIWindow?
+  ) -> UIInterfaceOrientationMask {
+    return currentRotationMode() == "portrait" ? .portrait : .all
+  }
 
   override func application(
     _ application: UIApplication,
@@ -18,6 +85,7 @@ import AVFoundation
     }
     dummyMethodToEnforceBundling()
     let result = super.application(application, didFinishLaunchingWithOptions: launchOptions)
+    registerOrientationChannel(from: self.window)
     setupHardwareOrientationSync()
     return result
   }
@@ -60,6 +128,7 @@ import AVFoundation
   }
 
   private func syncSceneOrientationWithHardware() {
+    guard currentRotationMode() == "auto" else { return }
     var rawState: UInt64 = 0
     if rawOrientationToken != 0 {
       notify_get_state(rawOrientationToken, &rawState)
@@ -124,6 +193,7 @@ import AVFoundation
       launchOptions[.url] = launchURL
     }
     _ = super.application(UIApplication.shared, didFinishLaunchingWithOptions: launchOptions)
+    registerOrientationChannel(from: self.window)
   }
 
   public func dummyMethodToEnforceBundling() {

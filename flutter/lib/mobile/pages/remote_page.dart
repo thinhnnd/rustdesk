@@ -8,6 +8,7 @@ import 'package:flutter_hbb/common/gold_theme.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/mobile/orientation_helper.dart';
 import 'package:flutter_hbb/mobile/widgets/deskin_shortcut_dialog.dart';
 import 'package:flutter_hbb/mobile/widgets/deskin_sheets.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart';
@@ -203,12 +204,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       forceRelay: widget.forceRelay,
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      SystemChrome.setPreferredOrientations([
-        DeviceOrientation.portraitUp,
-        DeviceOrientation.landscapeLeft,
-        DeviceOrientation.landscapeRight,
-        DeviceOrientation.portraitDown,
-      ]);
+      unawaited(applyMobileRotationMode(getMobileRotationMode()));
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
       gFFI.dialogManager
           .showLoading(translate('Connecting...'), onCancel: closeConnection);
@@ -2120,9 +2116,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             right: rightPad,
             child: Align(
               alignment: Alignment.topCenter,
-              child: GestureDetector(
+              child: Listener(
                 behavior: HitTestBehavior.opaque,
-                onTap: () {},
+                onPointerDown: (_) {},
                 child: Material(
                   color: Colors.transparent,
                   child: ConstrainedBox(
@@ -2207,9 +2203,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             right: rightPad,
             child: Align(
               alignment: Alignment.topCenter,
-              child: GestureDetector(
+              child: Listener(
                 behavior: HitTestBehavior.opaque,
-                onTap: () {},
+                onPointerDown: (_) {},
                 child: Material(
                   color: Colors.transparent,
                   child: ConstrainedBox(

@@ -9,8 +9,11 @@ import 'package:provider/provider.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/gold_theme.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
+import 'package:flutter_hbb/common/widgets/dialog.dart'
+    show customImageQualityDialog;
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/mobile/orientation_helper.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -61,6 +64,7 @@ class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
   String _selectedQuality = '';
   String _selectedCodec = '';
   String _selectedFps = '30';
+  String _selectedRotationMode = kRotationModeAuto;
   List<bool> _cursorValues = const [];
   List<bool> _displayValues = const [];
   List<bool> _privacyValues = const [];
@@ -160,46 +164,64 @@ class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
     }
     if (!mounted) return;
 
+    final validViewStyles = viewStyleRadios.map((e) => e.value).toSet();
     String selectedViewStyle =
         viewStyleRadios.isNotEmpty ? viewStyleRadios[0].groupValue : '';
-    if (selectedViewStyle.isEmpty) {
+    if (!validViewStyles.contains(selectedViewStyle)) {
       final fallback = bind.mainGetUserDefaultOption(key: kOptionViewStyle);
-      selectedViewStyle =
-          fallback.isNotEmpty ? fallback : kRemoteViewStyleAdaptive;
+      if (validViewStyles.contains(fallback)) {
+        selectedViewStyle = fallback;
+      } else if (validViewStyles.contains(kRemoteViewStyleAdaptive)) {
+        selectedViewStyle = kRemoteViewStyleAdaptive;
+      } else if (viewStyleRadios.isNotEmpty) {
+        selectedViewStyle = viewStyleRadios.first.value;
+      }
     }
 
+    final validQualities = imageQualityRadios.map((e) => e.value).toSet();
     String selectedQuality =
         imageQualityRadios.isNotEmpty ? imageQualityRadios[0].groupValue : '';
-    if (selectedQuality.isEmpty) {
+    if (!validQualities.contains(selectedQuality)) {
       final fallback = bind.mainGetUserDefaultOption(key: kOptionImageQuality);
-      selectedQuality =
-          fallback.isNotEmpty ? fallback : kRemoteImageQualityBalanced;
+      if (validQualities.contains(fallback)) {
+        selectedQuality = fallback;
+      } else if (validQualities.contains(kRemoteImageQualityBalanced)) {
+        selectedQuality = kRemoteImageQualityBalanced;
+      } else if (imageQualityRadios.isNotEmpty) {
+        selectedQuality = imageQualityRadios.first.value;
+      }
     }
 
+    final validCodecs = codecRadios.map((e) => e.value).toSet();
     String selectedCodec =
         codecRadios.isNotEmpty ? codecRadios[0].groupValue : '';
-    if (selectedCodec.isEmpty) {
+    if (!validCodecs.contains(selectedCodec)) {
       final fallback =
           bind.mainGetUserDefaultOption(key: kOptionCodecPreference);
-      selectedCodec = fallback.isNotEmpty ? fallback : 'auto';
+      if (validCodecs.contains(fallback)) {
+        selectedCodec = fallback;
+      } else if (validCodecs.contains('auto')) {
+        selectedCodec = 'auto';
+      } else if (codecRadios.isNotEmpty) {
+        selectedCodec = codecRadios.first.value;
+      }
     }
 
+    final supportedModes = <String>[
+      if (kbdMapSupported) kKeyMapMode,
+      if (kbdTranslateSupported) kKeyTranslateMode,
+      if (kbdLegacySupported) kKeyLegacyMode,
+    ];
     String selectedKeyboardMode = kbdCurrentMode;
-    if (selectedKeyboardMode.isEmpty) {
-      if (kbdMapSupported) {
-        selectedKeyboardMode = kKeyMapMode;
-      } else if (kbdTranslateSupported) {
-        selectedKeyboardMode = kKeyTranslateMode;
-      } else if (kbdLegacySupported) {
-        selectedKeyboardMode = kKeyLegacyMode;
-      } else {
-        selectedKeyboardMode = kKeyLegacyMode;
-      }
+    if (!supportedModes.contains(selectedKeyboardMode)) {
+      selectedKeyboardMode =
+          supportedModes.isNotEmpty ? supportedModes.first : kKeyLegacyMode;
     }
 
     final selectedFps = int.tryParse(fpsOption ?? '') == kMobileFps60
         ? '$kMobileFps60'
         : '$kMobileFps30';
+    final selectedRotationMode = getMobileRotationMode();
 
     setState(() {
       _viewStyleRadios = viewStyleRadios;
@@ -216,6 +238,7 @@ class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
       _selectedQuality = selectedQuality;
       _selectedCodec = selectedCodec;
       _selectedFps = selectedFps;
+      _selectedRotationMode = selectedRotationMode;
       _cursorValues = cursorToggles.map((e) => e.value).toList();
       _displayValues = displayToggles.map((e) => e.value).toList();
       _privacyValues = privacyModeList.map((e) => e.value).toList();
@@ -454,11 +477,9 @@ class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
       }
     }
 
-    return Container(
+    return DecoratedBox(
       decoration: BoxDecoration(
-        color: GoldTheme.isDark(context) ? GoldTheme.darkBg : GoldTheme.lightBg,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: GoldTheme.border(context), width: 1),
         boxShadow: const [
           BoxShadow(
             color: Color(0x4D000000),
@@ -467,8 +488,14 @@ class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
           ),
         ],
       ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
+      child: Material(
+        color: GoldTheme.isDark(context) ? GoldTheme.darkBg : GoldTheme.lightBg,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(color: GoldTheme.border(context), width: 1),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           GoldSheetHeader(
@@ -611,11 +638,15 @@ class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
                               selected: _selectedViewStyle == e.value,
                               onTap: e.onChanged == null
                                   ? null
-                                  : () {
+                                  : () async {
                                       HapticFeedback.selectionClick();
                                       setState(
                                           () => _selectedViewStyle = e.value);
-                                      e.onChanged!(e.value);
+                                      await bind.sessionSetViewStyle(
+                                        sessionId: sessionId,
+                                        value: e.value,
+                                      );
+                                      ffi.canvasModel.updateViewStyle();
                                     },
                             ),
                           if (_selectedViewStyle == kRemoteViewStyleCustom)
@@ -629,9 +660,69 @@ class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
                             icon: Icons.lock_outline_rounded,
                             value: ffi.canvasModel.locked,
                             onChanged: (v) {
+                              HapticFeedback.selectionClick();
                               ffi.canvasModel.setLocked(v);
                               setState(() {});
                             },
+                          ),
+                          const Divider(height: 1),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  translate('Screen Rotation'),
+                                  style: TextStyle(
+                                    color: muted,
+                                    fontSize: 12.0,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 6,
+                                  children: [
+                                    for (final option in const [
+                                      (kRotationModeAuto, 'Auto'),
+                                      (kRotationModeSystem, 'System'),
+                                      (kRotationModePortrait, 'Portrait'),
+                                    ])
+                                      ChoiceChip(
+                                        label: Text(translate(option.$2)),
+                                        selected:
+                                            _selectedRotationMode == option.$1,
+                                        selectedColor: accent,
+                                        backgroundColor:
+                                            GoldTheme.elevated(context),
+                                        labelStyle: TextStyle(
+                                          color: _selectedRotationMode ==
+                                                  option.$1
+                                              ? Colors.white
+                                              : fg,
+                                          fontSize: 12.0,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                        side: BorderSide(
+                                          color: _selectedRotationMode ==
+                                                  option.$1
+                                              ? accent
+                                              : GoldTheme.border(context),
+                                        ),
+                                        onSelected: (v) async {
+                                          if (!v) return;
+                                          HapticFeedback.selectionClick();
+                                          setState(() => _selectedRotationMode =
+                                              option.$1);
+                                          await setMobileRotationMode(
+                                              option.$1);
+                                        },
+                                      ),
+                                  ],
+                                ),
+                              ],
+                            ),
                           ),
                         ],
                       ),
@@ -649,19 +740,27 @@ class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
                               selected: _selectedQuality == e.value,
                               onTap: e.onChanged == null
                                   ? null
-                                  : () {
+                                  : () async {
                                       HapticFeedback.selectionClick();
                                       if (e.value ==
                                           kRemoteImageQualityCustom) {
                                         widget.onClose();
-                                        e.onChanged!(e.value);
+                                        await bind.sessionSetImageQuality(
+                                          sessionId: sessionId,
+                                          value: e.value,
+                                        );
+                                        customImageQualityDialog(
+                                            sessionId, id, ffi);
                                         return;
                                       }
-                                      e.onChanged!(e.value);
                                       setState(() {
                                         _selectedQuality = e.value;
                                         _selectedFps = '$kMobileFps30';
                                       });
+                                      await bind.sessionSetImageQuality(
+                                        sessionId: sessionId,
+                                        value: e.value,
+                                      );
                                     },
                             ),
                           const Divider(height: 1),
@@ -785,11 +884,18 @@ class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
                                         ),
                                         onSelected: !enabled
                                             ? null
-                                            : (_) {
+                                            : (_) async {
                                                 HapticFeedback.selectionClick();
-                                                e.onChanged!(e.value);
                                                 setState(() =>
                                                     _selectedCodec = e.value);
+                                                await bind.sessionPeerOption(
+                                                  sessionId: sessionId,
+                                                  name: kOptionCodecPreference,
+                                                  value: e.value,
+                                                );
+                                                bind.sessionChangePreferCodec(
+                                                  sessionId: sessionId,
+                                                );
                                               },
                                       );
                                     }).toList(),
@@ -823,10 +929,10 @@ class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
                               value: _cursorValues[idx],
                               onChanged: e.onChanged == null
                                   ? null
-                                  : (v) {
+                                  : (v) async {
                                       HapticFeedback.selectionClick();
-                                      e.onChanged!(v);
                                       setState(() => _cursorValues[idx] = v);
+                                      e.onChanged!(v);
                                     },
                             );
                           }).toList(),
@@ -850,10 +956,10 @@ class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
                                 value: _displayValues[idx],
                                 onChanged: e.onChanged == null
                                     ? null
-                                    : (v) {
+                                    : (v) async {
                                         HapticFeedback.selectionClick();
-                                        e.onChanged!(v);
                                         setState(() => _displayValues[idx] = v);
+                                        e.onChanged!(v);
                                       },
                               );
                             }),
@@ -864,10 +970,10 @@ class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
                                 value: _privacyValues[0],
                                 onChanged: _privacyModeList[0].onChanged == null
                                     ? null
-                                    : (v) {
+                                    : (v) async {
                                         HapticFeedback.selectionClick();
-                                        _privacyModeList[0].onChanged!(v);
                                         setState(() => _privacyValues[0] = v);
+                                        _privacyModeList[0].onChanged!(v);
                                       },
                               ),
                           ],
@@ -904,6 +1010,7 @@ class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
             ),
           ),
         ],
+      ),
       ),
     );
   }
@@ -988,6 +1095,7 @@ class _GoldActionsPanelState extends State<GoldActionsPanel> {
     final perms = ffi.ffiModel.permissions;
     final isDefaultConn = ffi.connType == ConnType.defaultConn;
     final isWaylandPeer = pi.platform == kPeerPlatformLinux && pi.isWayland;
+    final hostContext = context;
     final menus = toolbarControls(context, id, ffi);
     final muted = GoldTheme.muted(context);
     final accent = GoldTheme.accent(context);
@@ -1030,7 +1138,7 @@ class _GoldActionsPanelState extends State<GoldActionsPanel> {
                 '';
             widget.onClose();
             connect(
-              context,
+              hostContext,
               id,
               loginMethod: loginMethod,
               password: widget.password,
@@ -1163,11 +1271,9 @@ class _GoldActionsPanelState extends State<GoldActionsPanel> {
       ],
     ];
 
-    return Container(
+    return DecoratedBox(
       decoration: BoxDecoration(
-        color: GoldTheme.isDark(context) ? GoldTheme.darkBg : GoldTheme.lightBg,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: GoldTheme.border(context), width: 1),
         boxShadow: const [
           BoxShadow(
             color: Color(0x4D000000),
@@ -1176,8 +1282,14 @@ class _GoldActionsPanelState extends State<GoldActionsPanel> {
           ),
         ],
       ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
+      child: Material(
+        color: GoldTheme.isDark(context) ? GoldTheme.darkBg : GoldTheme.lightBg,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(color: GoldTheme.border(context), width: 1),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           GoldSheetHeader(
@@ -1214,6 +1326,8 @@ class _GoldActionsPanelState extends State<GoldActionsPanel> {
                             .where((m) => !m.divider && m.onPressed != null)
                             .map((m) {
                           final label = _extractMenuLabel(m.child);
+                          final isOsPassword =
+                              label == translate('OS Password');
                           return ListTile(
                             dense: true,
                             leading: Icon(
@@ -1222,9 +1336,20 @@ class _GoldActionsPanelState extends State<GoldActionsPanel> {
                               color: accent,
                             ),
                             title: m.child,
-                            trailing: m.trailingIcon ??
-                                Icon(Icons.chevron_right_rounded,
-                                    color: muted, size: 20),
+                            trailing: isOsPassword
+                                ? IconButton(
+                                    icon: Icon(Icons.edit, color: accent),
+                                    onPressed: () {
+                                      widget.onClose();
+                                      handleOsPasswordEditIcon(
+                                        sessionId,
+                                        ffi.dialogManager,
+                                      );
+                                    },
+                                  )
+                                : (m.trailingIcon ??
+                                    Icon(Icons.chevron_right_rounded,
+                                        color: muted, size: 20)),
                             onTap: () {
                               widget.onClose();
                               m.onPressed!.call();
@@ -1247,6 +1372,7 @@ class _GoldActionsPanelState extends State<GoldActionsPanel> {
             ),
           ),
         ],
+      ),
       ),
     );
   }

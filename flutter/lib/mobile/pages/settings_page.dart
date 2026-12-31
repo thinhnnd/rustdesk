@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
 import 'package:flutter_hbb/common/widgets/remote_input.dart';
+import 'package:flutter_hbb/mobile/orientation_helper.dart';
 import 'package:flutter_hbb/mobile/widgets/ios_soft_keyboard_utils.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
@@ -1054,6 +1055,19 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
           SettingsSection(
             title: Text(translate('Remote Control & Gestures')),
             tiles: [
+              _getPopupDialogRadioEntry(
+                title: 'App Auto Rotate',
+                list: [
+                  _RadioEntry('Auto (Ignore OS Lock)', kRotationModeAuto),
+                  _RadioEntry('System (Follow OS Lock)', kRotationModeSystem),
+                  _RadioEntry('Portrait Lock', kRotationModePortrait),
+                ],
+                getter: () => getMobileRotationMode(),
+                asyncSetter: (value) async {
+                  await setMobileRotationMode(value);
+                  if (mounted) setState(() {});
+                },
+              ),
               SettingsTile.switchTile(
                 title: Text(translate('Touch Precision Loupe')),
                 initialValue:
@@ -1345,8 +1359,10 @@ class __DisplayPageState extends State<_DisplayPage> {
                 _RadioEntry('Scale original', kRemoteViewStyleOriginal),
                 _RadioEntry('Scale adaptive', kRemoteViewStyleAdaptive)
               ],
-              getter: () =>
-                  bind.mainGetUserDefaultOption(key: kOptionViewStyle),
+              getter: () {
+                final v = bind.mainGetUserDefaultOption(key: kOptionViewStyle);
+                return v.isNotEmpty ? v : kRemoteViewStyleAdaptive;
+              },
               asyncSetter: isOptionFixed(kOptionViewStyle)
                   ? null
                   : (value) async {
@@ -1365,8 +1381,11 @@ class __DisplayPageState extends State<_DisplayPage> {
               getter: () {
                 final v =
                     bind.mainGetUserDefaultOption(key: kOptionImageQuality);
-                showCustomImageQuality.value = v == kRemoteImageQualityCustom;
-                return v;
+                final normalized =
+                    v.isNotEmpty ? v : kRemoteImageQualityBalanced;
+                showCustomImageQuality.value =
+                    normalized == kRemoteImageQualityCustom;
+                return normalized;
               },
               asyncSetter: isOptionFixed(kOptionImageQuality)
                   ? null
@@ -1383,8 +1402,11 @@ class __DisplayPageState extends State<_DisplayPage> {
             _getPopupDialogRadioEntry(
               title: 'Default Codec',
               list: codecList,
-              getter: () =>
-                  bind.mainGetUserDefaultOption(key: kOptionCodecPreference),
+              getter: () {
+                final v =
+                    bind.mainGetUserDefaultOption(key: kOptionCodecPreference);
+                return v.isNotEmpty ? v : 'auto';
+              },
               asyncSetter: isOptionFixed(kOptionCodecPreference)
                   ? null
                   : (value) async {

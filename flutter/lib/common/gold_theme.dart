@@ -294,61 +294,63 @@ class GoldActionTile extends StatelessWidget {
     final iconColor = destructive
         ? GoldTheme.danger
         : (active ? accent : (onTap == null ? sub : fg));
-    return InkWell(
-      borderRadius: BorderRadius.circular(14),
-      onTap: onTap,
-      child: Container(
-        constraints: const BoxConstraints(minHeight: 74),
-        decoration: BoxDecoration(
-          color: active
-              ? GoldTheme.accentTint(context)
-              : GoldTheme.elevated(context),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: active ? accent.withOpacity(0.55) : GoldTheme.border(context),
-            width: 1,
-          ),
+    return Material(
+      color: active
+          ? GoldTheme.accentTint(context)
+          : GoldTheme.elevated(context),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(
+          color: active ? accent.withOpacity(0.55) : GoldTheme.border(context),
+          width: 1,
         ),
-        child: Stack(
-          children: [
-            Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(icon, color: iconColor, size: 22),
-                  const SizedBox(height: 6),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    child: Text(
-                      label,
-                      textAlign: TextAlign.center,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: onTap == null ? sub : fg,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 74),
+          child: Stack(
+            children: [
+              Center(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(icon, color: iconColor, size: 22),
+                    const SizedBox(height: 6),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Text(
+                        label,
+                        textAlign: TextAlign.center,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: onTap == null ? sub : fg,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
-                  ),
-                ],
-              ),
-            ),
-            if (showBadge)
-              Positioned(
-                top: 8,
-                right: 8,
-                child: Container(
-                  width: 8,
-                  height: 8,
-                  decoration: const BoxDecoration(
-                    color: GoldTheme.recording,
-                    shape: BoxShape.circle,
-                  ),
+                  ],
                 ),
               ),
-          ],
+              if (showBadge)
+                Positioned(
+                  top: 8,
+                  right: 8,
+                  child: Container(
+                    width: 8,
+                    height: 8,
+                    decoration: const BoxDecoration(
+                      color: GoldTheme.recording,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );
