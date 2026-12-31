@@ -128,6 +128,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   late final StreamSubscription<bool> keyboardSubscription;
   final FocusNode _mobileFocusNode = FocusNode();
   final FocusNode _physicalFocusNode = FocusNode();
+  final ScrollController _mousePanelScrollController = ScrollController();
   var _showEdit = false; // use soft keyboard
   bool _openingSoftKeyboard = false;
   bool _isResettingSoftKeyboard = false;
@@ -291,6 +292,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _mobileFocusNode.removeListener(_onMobileFocusChanged);
     _mobileFocusNode.dispose();
     _physicalFocusNode.dispose();
+    _mousePanelScrollController.dispose();
     _textController.dispose();
     _waylandKeyboardGateWorker?.dispose();
     final sub = keyboardSubscription;
@@ -2123,7 +2125,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                   color: Colors.transparent,
                   child: ConstrainedBox(
                     constraints: BoxConstraints(
-                      maxWidth: isLandscape ? 380 : 345,
+                      maxWidth: min(
+                        isLandscape ? 420.0 : 360.0,
+                        max(240.0, size.width - leftPad - rightPad),
+                      ),
                       maxHeight: maxH,
                     ),
                     child: Container(
@@ -2142,8 +2147,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       ),
                       clipBehavior: Clip.antiAlias,
                       child: Scrollbar(
+                        controller: _mousePanelScrollController,
                         thumbVisibility: isLandscape,
                         child: SingleChildScrollView(
+                          controller: _mousePanelScrollController,
                           physics: const AlwaysScrollableScrollPhysics(
                               parent: BouncingScrollPhysics()),
                           child: _mousePanelSubPage == 1
@@ -2183,9 +2190,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     final leftPad = max(12.0, media.padding.left);
     final rightPad = max(12.0, media.padding.right);
     final maxH = max(160.0, size.height - panelTop - bottomPad);
+    final availW = max(240.0, size.width - leftPad - rightPad);
     final maxW = _activeToolbarPanel == 'action'
-        ? (isLandscape ? 540.0 : 390.0)
-        : (isLandscape ? 460.0 : 400.0);
+        ? min(isLandscape ? 580.0 : 420.0, availW)
+        : min(isLandscape ? 500.0 : 420.0, availW);
 
     return Positioned.fill(
       child: Stack(

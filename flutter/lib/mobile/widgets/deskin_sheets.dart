@@ -49,6 +49,7 @@ class GoldDisplayPanel extends StatefulWidget {
 }
 
 class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
+  final ScrollController _scrollController = ScrollController();
   bool _loading = true;
   List<TRadioMenu<String>> _viewStyleRadios = const [];
   List<TRadioMenu<String>> _imageQualityRadios = const [];
@@ -75,6 +76,12 @@ class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_loadOptions());
     });
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
   }
 
   Future<void> _loadOptions() async {
@@ -514,10 +521,12 @@ class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
           const Divider(height: 1),
           Flexible(
             child: Scrollbar(
+              controller: _scrollController,
               thumbVisibility:
                   MediaQuery.of(context).size.width >
                   MediaQuery.of(context).size.height,
               child: SingleChildScrollView(
+                controller: _scrollController,
                 physics: const AlwaysScrollableScrollPhysics(
                     parent: BouncingScrollPhysics()),
                 padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
@@ -1044,6 +1053,14 @@ class GoldActionsPanel extends StatefulWidget {
 }
 
 class _GoldActionsPanelState extends State<GoldActionsPanel> {
+  final ScrollController _scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
   Future<void> _confirmAndOpenFileTransfer() async {
     final id = widget.id;
     final sessionId = widget.ffi.sessionId;
@@ -1300,8 +1317,10 @@ class _GoldActionsPanelState extends State<GoldActionsPanel> {
           const Divider(height: 1),
           Flexible(
             child: Scrollbar(
+              controller: _scrollController,
               thumbVisibility: isLandscape,
               child: SingleChildScrollView(
+                controller: _scrollController,
                 physics: const AlwaysScrollableScrollPhysics(
                     parent: BouncingScrollPhysics()),
                 padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
