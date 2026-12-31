@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart';
 
+import 'package:flutter_hbb/mobile/widgets/mobile_gesture_classifier.dart';
+import 'package:flutter_hbb/mobile/widgets/precision_loupe.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -58,8 +60,14 @@ class RawKeyFocusScope extends StatelessWidget {
 bool isSpecialHoldDragActive = false;
 bool isSpecialHoldDragCanvasMoving = false;
 VoidCallback? onSpecialHoldSecondFingerStart;
-// Cache the last focal point to calculate deltas in special hold-drag mode.
-Offset _lastSpecialHoldDragFocalPoint = Offset.zero;
+
+/// Local options shared between Mouse Settings, Settings page, and gesture handling.
+const String kOptionMobileEdgeAutoPan = 'deskin-edge-auto-pan';
+const String kOptionMobileNaturalScroll = 'deskin-natural-scroll';
+const String kOptionMobileScrollSensitivity = 'deskin-scroll-sensitivity';
+const String kOptionMobileHapticFeedback = 'deskin-haptic-feedback';
+const String kOptionMobileTouchLoupe = 'deskin-touch-loupe';
+const String kOptionMobileControlMode = 'deskin-control-mode';
 
 class RawTouchGestureDetectorRegion extends StatefulWidget {
   final Widget child;
@@ -89,17 +97,213 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
 ///   DoubleFiner -> right click
 ///   HoldDrag -> left drag
 class _RawTouchGestureDetectorRegionState
-    extends State<RawTouchGestureDetectorRegion> {
+    extends State<RawTouchGestureDetectorRegion>
+    with TickerProviderStateMixin {
   Offset _cacheLongPressPosition = Offset(0, 0);
   // Timestamp of the last long press event.
   int _cacheLongPressPositionTs = 0;
   double _mouseScrollIntegral = 0; // mouse scroll speed controller
   double _scale = 1;
 
+  // Two-finger intent & adaptive scroll state.
+  final TwoFingerPointerTracker _twoFingerTracker = TwoFingerPointerTracker();
+  final AdaptiveScrollAccumulator _scrollAccumulator =
+      AdaptiveScrollAccumulator();
+  late final AnimationController _momentumController;
+  late final AnimationController _zoomAnimController;
+  double _momentumBaseX = 0;
+  double _momentumBaseY = 0;
+  double _momentumDx = 0;
+  double _momentumDy = 0;
+  double _zoomStartScale = 1.0;
+  double _zoomTargetScale = 1.0;
+  double _zoomStartX = 0.0;
+  double _zoomTargetX = 0.0;
+  double _zoomStartY = 0.0;
+  double _zoomTargetY = 0.0;
+  int _lastScrollUpdateMs = 0;
+  Offset _lastScrollFocalDelta = Offset.zero;
+  bool _twoFingerScrollActive = false;
+  Timer? _edgeAutoPanTimer;
+  Timer? _scrollInertiaTimer;
+  Offset? _loupePos;
+  Timer? _loupeHideTimer;
+  bool _scrollInertiaPending = false;
+
   // Workaround tap down event when two fingers are used to scale(mobile)
   TapDownDetails? _lastTapDownDetails;
   Offset? _lastTapDownRemotePos;
   Future<void> _tapQueue = Future<void>.value();
+
+  bool _readBoolOption(String key, {bool defaultValue = true}) {
+    final v = bind.mainGetLocalOption(key: key);
+    if (v.isEmpty) return defaultValue;
+    return v != 'N';
+  }
+
+  double _readScrollSensitivity() {
+    final raw = bind.mainGetLocalOption(key: kOptionMobileScrollSensitivity);
+    final parsed = double.tryParse(raw);
+    if (parsed == null) return 1.0;
+    return parsed.clamp(0.5, 2.0);
+  }
+
+  void _triggerHaptic({bool medium = false}) {
+    if (!_readBoolOption(kOptionMobileHapticFeedback)) return;
+    if (medium) {
+      HapticFeedback.mediumImpact();
+    } else {
+      HapticFeedback.selectionClick();
+    }
+  }
+
+  void _showLoupeAt(Offset pos) {
+    if (!isMobile || !handleTouch || !_readBoolOption(kOptionMobileTouchLoupe)) {
+      return;
+    }
+    _loupeHideTimer?.cancel();
+    if (mounted && _loupePos != pos) {
+      setState(() => _loupePos = pos);
+    }
+  }
+
+  void _hideLoupe() {
+    _loupeHideTimer?.cancel();
+    _loupeHideTimer = null;
+    if (_loupePos != null && mounted) {
+      setState(() => _loupePos = null);
+    }
+  }
+
+  void _stopEdgeAutoPan() {
+    _edgeAutoPanTimer?.cancel();
+    _edgeAutoPanTimer = null;
+  }
+
+  void _updateEdgeAutoPanForPosition(Offset localPos) {
+    if (!isMobile || canvasLocked || !_readBoolOption(kOptionMobileEdgeAutoPan)) {
+      _stopEdgeAutoPan();
+      return;
+    }
+    final minScale = ffi.imageModel.minScale;
+    if (ffi.canvasModel.scale <= minScale + 0.01) {
+      _stopEdgeAutoPan();
+      return;
+    }
+    final screenSize = MediaQuery.of(context).size;
+    const edgeBed = 36.0;
+    const maxSpeed = 6.0;
+    double vx = 0.0;
+    double vy = 0.0;
+    if (localPos.dx < edgeBed) {
+      vx = maxSpeed * (1.0 - localPos.dx / edgeBed);
+    } else if (localPos.dx > screenSize.width - edgeBed) {
+      vx = -maxSpeed * (1.0 - (screenSize.width - localPos.dx) / edgeBed);
+    }
+    if (localPos.dy < edgeBed) {
+      vy = maxSpeed * (1.0 - localPos.dy / edgeBed);
+    } else if (localPos.dy > screenSize.height - edgeBed) {
+      vy = -maxSpeed * (1.0 - (screenSize.height - localPos.dy) / edgeBed);
+    }
+    if (vx.abs() < 0.1 && vy.abs() < 0.1) {
+      _stopEdgeAutoPan();
+      return;
+    }
+    _edgeAutoPanTimer ??= Timer.periodic(const Duration(milliseconds: 30), (_) {
+      if (!mounted || canvasLocked) return;
+      ffi.canvasModel.panBy(Offset(vx, vy));
+    });
+  }
+
+  void _stopMomentum() {
+    if (_momentumController.isAnimating) {
+      _momentumController.stop();
+    }
+  }
+
+  void _startMomentumPan(Offset velocity) {
+    _stopMomentum();
+    if (!isMobile || canvasLocked || !handleTouch) return;
+    final minScale = ffi.imageModel.minScale;
+    if (ffi.canvasModel.scale <= minScale + 0.01) return;
+    final dx = (velocity.dx * 0.12).clamp(-120.0, 120.0);
+    final dy = (velocity.dy * 0.12).clamp(-120.0, 120.0);
+    if (dx.abs() < 6.0 && dy.abs() < 6.0) return;
+    _momentumBaseX = ffi.canvasModel.x;
+    _momentumBaseY = ffi.canvasModel.y;
+    _momentumDx = dx;
+    _momentumDy = dy;
+    _momentumController.value = 0.0;
+    _momentumController.animateTo(
+      1.0,
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.decelerate,
+    );
+  }
+
+  void _onMomentumTick() {
+    if (!mounted) return;
+    final t = _momentumController.value;
+    ffi.canvasModel.setScaleAndOffset(
+      ffi.canvasModel.scale,
+      _momentumBaseX + _momentumDx * t,
+      _momentumBaseY + _momentumDy * t,
+    );
+  }
+
+  void _smoothResetOrZoom({Offset? focalPoint}) {
+    if (!isMobile || canvasLocked) return;
+    _triggerHaptic();
+    final canvas = ffi.canvasModel;
+    final minScale = ffi.imageModel.minScale;
+    final maxScale = ffi.imageModel.maxScale;
+    final isAtFit = canvas.scale <= minScale + 0.01;
+    _zoomStartScale = canvas.scale;
+    _zoomStartX = canvas.x;
+    _zoomStartY = canvas.y;
+
+    if (isAtFit) {
+      _zoomTargetScale = min(maxScale, minScale * 2.0);
+      final fp = focalPoint ?? Offset(canvas.size.width / 2, canvas.size.height / 2);
+      _zoomTargetX =
+          fp.dx - (fp.dx - _zoomStartX) / _zoomStartScale * _zoomTargetScale;
+      final adjust = canvas.getAdjustY();
+      _zoomTargetY = fp.dy -
+          adjust -
+          (fp.dy - _zoomStartY - adjust) /
+              _zoomStartScale *
+              _zoomTargetScale;
+    } else {
+      _zoomTargetScale = minScale;
+      _zoomTargetX =
+          (canvas.size.width - canvas.getDisplayWidth() * _zoomTargetScale) /
+              2.0;
+      final dh = canvas.getDisplayHeight() * _zoomTargetScale;
+      _zoomTargetY = canvas.size.height <= dh
+          ? 0.0
+          : (canvas.size.height - dh) / 2.0;
+    }
+    _zoomAnimController.value = 0.0;
+    _zoomAnimController.animateTo(
+      1.0,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+    ).whenComplete(() {
+      if (mounted && canvas.scale <= minScale + 0.02) {
+        canvas.reset();
+      }
+    });
+  }
+
+  void _onZoomAnimTick() {
+    if (!mounted) return;
+    final t = _zoomAnimController.value;
+    ffi.canvasModel.setScaleAndOffset(
+      _zoomStartScale + (_zoomTargetScale - _zoomStartScale) * t,
+      _zoomStartX + (_zoomTargetX - _zoomStartX) * t,
+      _zoomStartY + (_zoomTargetY - _zoomStartY) * t,
+    );
+  }
 
   Future<void> _enqueueTap(Future<void> Function() action) {
     final next = _tapQueue.then((_) async {
@@ -117,7 +321,6 @@ class _RawTouchGestureDetectorRegionState
   // For touch mode, onDoubleTap
   // `onDoubleTap()` does not provide the position of the tap event.
   Offset _lastPosOfDoubleTapDown = Offset.zero;
-  bool _touchModePanStarted = false;
   bool _touchModePanStarted = false;
   bool _touchModePanIsCanvasMove = false;
   bool _holdDragPressed = false;
@@ -170,19 +373,61 @@ class _RawTouchGestureDetectorRegionState
   }
 
   @override
+  void initState() {
+    super.initState();
+    _momentumController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 260),
+    )..addListener(_onMomentumTick);
+    _zoomAnimController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 220),
+    )..addListener(_onZoomAnimTick);
+  }
+
+  @override
   void dispose() {
+    _stopMomentum();
+    _zoomAnimController.stop();
+    _momentumController.removeListener(_onMomentumTick);
+    _zoomAnimController.removeListener(_onZoomAnimTick);
+    _momentumController.dispose();
+    _zoomAnimController.dispose();
     _zoomToastTimer?.cancel();
     _shortPressDragHintTimer?.cancel();
+    _edgeAutoPanTimer?.cancel();
+    _scrollInertiaTimer?.cancel();
+    _loupeHideTimer?.cancel();
+    _twoFingerTracker.clear();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final scale = ffi.canvasModel.scale;
+    final minScale = ffi.imageModel.minScale;
+    final isZoomed = scale > minScale + 0.02;
+    final remoteImage = ffi.imageModel.image;
+    final remoteRect = remoteImage != null
+        ? Rect.fromLTWH(
+            0,
+            0,
+            remoteImage.width.toDouble(),
+            remoteImage.height.toDouble(),
+          )
+        : null;
     return Stack(
       children: [
         Listener(
           behavior: HitTestBehavior.translucent,
           onPointerDown: (evt) {
+            _stopMomentum();
+            _zoomAnimController.stop();
+            _scrollInertiaPending = false;
+            _scrollInertiaTimer?.cancel();
+            _twoFingerTracker.addPointer(evt.pointer, evt.localPosition);
+            _scrollAccumulator.reset();
+            _twoFingerScrollActive = false;
             if (!handleTouch) {
               _mouseModeInitialDownPos = evt.localPosition;
               _mouseModeMovedBeforeLongPress = false;
@@ -190,6 +435,7 @@ class _RawTouchGestureDetectorRegionState
             }
           },
           onPointerMove: (evt) {
+            _twoFingerTracker.updatePointer(evt.pointer, evt.localPosition);
             if (!handleTouch && !_mouseModeLongPressDragActive) {
               final dist =
                   (evt.localPosition - _mouseModeInitialDownPos).distance;
@@ -199,8 +445,11 @@ class _RawTouchGestureDetectorRegionState
               }
             }
           },
-          onPointerUp: (_) {
+          onPointerUp: (evt) {
+            _twoFingerTracker.removePointer(evt.pointer);
             _shortPressDragHintTimer?.cancel();
+            _stopEdgeAutoPan();
+            _hideLoupe();
             if (_mouseModeLongPressDragActive) {
               _mouseModeLongPressDragActive = false;
               if (!inputModel.relativeMouseMode.value) {
@@ -208,8 +457,11 @@ class _RawTouchGestureDetectorRegionState
               }
             }
           },
-          onPointerCancel: (_) {
+          onPointerCancel: (evt) {
+            _twoFingerTracker.removePointer(evt.pointer);
             _shortPressDragHintTimer?.cancel();
+            _stopEdgeAutoPan();
+            _hideLoupe();
             if (_mouseModeLongPressDragActive) {
               _mouseModeLongPressDragActive = false;
               if (!inputModel.relativeMouseMode.value) {
@@ -222,41 +474,87 @@ class _RawTouchGestureDetectorRegionState
             gestures: makeGestures(context),
           ),
         ),
-        if (isMobile)
-          Positioned.fill(
+        if (isMobile && remoteImage != null && remoteRect != null)
+          Positioned(
+            top: MediaQuery.of(context).padding.top + 68.0,
+            left: 0,
+            right: 0,
             child: IgnorePointer(
+              ignoring: !isZoomed,
               child: Center(
-                child: AnimatedOpacity(
-                  opacity: _zoomToastMessage != null ? 1.0 : 0.0,
-                  duration: const Duration(milliseconds: 160),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 9),
-                    decoration: BoxDecoration(
-                      color: const Color(0xD93A3D45),
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(color: Colors.white12, width: 0.8),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withOpacity(0.28),
-                          blurRadius: 10,
-                          offset: const Offset(0, 3),
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => _smoothResetOrZoom(),
+                  child: AnimatedOpacity(
+                    opacity: (_zoomToastMessage != null || isZoomed) ? 1.0 : 0.0,
+                    duration: const Duration(milliseconds: 160),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: const Color(0xD9161920),
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(
+                          color: const Color(0xFFD4952A).withOpacity(0.55),
+                          width: 0.9,
                         ),
-                      ],
-                    ),
-                    child: Text(
-                      _zoomToastMessage ?? '',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w500,
-                        decoration: TextDecoration.none,
+                        boxShadow: const [
+                          BoxShadow(
+                            color: Color(0x40000000),
+                            blurRadius: 10,
+                            offset: Offset(0, 3),
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            _zoomToastMessage ??
+                                (isZoomed
+                                    ? '${(scale * 100).round()}%'
+                                    : 'Fit'),
+                            style: const TextStyle(
+                              color: Color(0xFFF3F4F6),
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              fontFeatures: [FontFeature.tabularFigures()],
+                              decoration: TextDecoration.none,
+                            ),
+                          ),
+                          if (isZoomed) ...[
+                            const SizedBox(width: 8),
+                            Container(
+                              width: 1,
+                              height: 12,
+                              color: Colors.white24,
+                            ),
+                            const SizedBox(width: 8),
+                            const Text(
+                              'Reset',
+                              style: TextStyle(
+                                color: Color(0xFFE8B94A),
+                                fontSize: 12.0,
+                                fontWeight: FontWeight.w600,
+                                decoration: TextDecoration.none,
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
                   ),
                 ),
               ),
             ),
+          ),
+        if (_loupePos != null && remoteImage != null && remoteRect != null)
+          PrecisionLoupeOverlay(
+            touchLocalPosition: _loupePos!,
+            remoteImage: remoteImage,
+            remoteRect: remoteRect,
+            canvasScale: ffi.canvasModel.scale,
+            canvasOffset: Offset(ffi.canvasModel.x, ffi.canvasModel.y),
           ),
       ],
     );
@@ -508,6 +806,8 @@ class _RawTouchGestureDetectorRegionState
       if (!ffi.cursorModel.isInRemoteRect(d.localPosition)) {
         return;
       }
+      _showLoupeAt(d.localPosition);
+      _updateEdgeAutoPanForPosition(d.localPosition);
       await ffi.cursorModel.move(d.localPosition.dx, d.localPosition.dy);
     } else {
       final delta = d.localPosition - _lastMouseModeLongPressPos;
@@ -685,8 +985,9 @@ class _RawTouchGestureDetectorRegionState
     }
     if (handleTouch && _touchModePanIsCanvasMove) {
       if (!canvasLocked) {
-        ffi.canvasModel.panX(d.delta.dx);
-        ffi.canvasModel.panY(d.delta.dy);
+        _updateEdgeAutoPanForPosition(d.localPosition);
+        _showLoupeAt(d.localPosition);
+        ffi.canvasModel.panBy(Offset(d.delta.dx, d.delta.dy));
       }
       return;
     }
@@ -706,6 +1007,11 @@ class _RawTouchGestureDetectorRegionState
     _touchModePanIsCanvasMove = false;
     _mouseModePanStarted = false;
     isSpecialHoldDragCanvasMoving = false;
+    _stopEdgeAutoPan();
+    _hideLoupe();
+    if (wasCanvasMove && isMobile) {
+      _startMomentumPan(d.velocity.pixelsPerSecond);
+    }
     if (isNotTouchBasedDevice()) {
       return;
     }
@@ -726,6 +1032,8 @@ class _RawTouchGestureDetectorRegionState
   // double-click problem on iPad with magic mouse.
   onOneFingerPanCancel() {
     _shortPressDragHintTimer?.cancel();
+    _stopEdgeAutoPan();
+    _hideLoupe();
     _oneFingerPanBlocked = false;
     _touchModePanStarted = false;
     _touchModePanIsCanvasMove = false;
@@ -743,17 +1051,20 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
+    _stopMomentum();
+    _zoomAnimController.stop();
+    _stopEdgeAutoPan();
+    _hideLoupe();
     _scale = 1.0;
     _zoomLimitToastShownInGesture = false;
     _twoFingerStartFocalPoint = d.focalPoint;
-    // DeskIn style: cả Touch mode và Cursor mode đều phân biệt mượt mà giữa
-    // Two-finger swipe (Window scrolling) và Pinch with two fingers (Zoom)!
+    _scrollAccumulator.reset();
+    _twoFingerScrollActive = false;
+    _lastScrollUpdateMs = DateTime.now().millisecondsSinceEpoch;
     _twoFingerGestureMode = ffi.ffiModel.isPeerAndroid ? 'zoom' : 'undecided';
     if (isSpecialHoldDragActive) {
       isSpecialHoldDragCanvasMoving = true;
       onSpecialHoldSecondFingerStart?.call();
-      // Initialize the last focal point to calculate deltas manually.
-      _lastSpecialHoldDragFocalPoint = d.focalPoint;
     }
   }
 
@@ -793,62 +1104,91 @@ class _RawTouchGestureDetectorRegionState
       }
     } else {
       // Mobile: DeskIn-style mutually-exclusive two-finger gestures
-      if (_twoFingerGestureMode == 'undecided') {
-        final totalFocalMove = (d.focalPoint - _twoFingerStartFocalPoint).distance;
-        final scaleChange = (d.scale - 1.0).abs();
-        final isAtMinScale =
-            ffi.canvasModel.scale <= (ffi.imageModel.minScale + 0.005);
+      final minScale = ffi.imageModel.minScale;
+      final maxScale = ffi.imageModel.maxScale;
+      final currentScale = ffi.canvasModel.scale;
+      final isAtMinScale = currentScale <= (minScale + 0.005);
 
-        if (isAtMinScale && d.scale <= 0.88 && totalFocalMove < 24.0) {
+      if (_twoFingerGestureMode == 'undecided') {
+        final intent = _twoFingerTracker.activeCount >= 2
+            ? _twoFingerTracker.classify(
+                isAtMinScale: isAtMinScale,
+                scale: currentScale,
+              )
+            : TwoFingerIntent.undecided;
+        if (intent == TwoFingerIntent.minZoomBlocked ||
+            (isAtMinScale &&
+                d.scale <= 0.88 &&
+                _twoFingerTracker.focalDelta.distance < 24.0)) {
           _twoFingerGestureMode = 'min_zoom_blocked';
-          _showZoomToast('Không thể thu nhỏ thêm');
+          _showZoomToast('Fit');
           return;
         }
-
-        // When already at Fit-to-Screen (minScale), pinching inward (d.scale < 1.0)
-        // cannot zoom out further, so only spreading outward (d.scale >= 1.10) enters zoom.
-        final wantsZoom = isAtMinScale ? (d.scale >= 1.10) : (scaleChange >= 0.12);
-
-        if (totalFocalMove > 7.0 && !wantsZoom) {
+        final wantsZoomFallback =
+            isAtMinScale ? (d.scale >= 1.10) : ((d.scale - 1.0).abs() >= 0.12);
+        if (intent == TwoFingerIntent.zoom) {
+          _twoFingerGestureMode = 'zoom';
+          _scale = d.scale;
+        } else if (intent == TwoFingerIntent.scroll) {
           _twoFingerGestureMode = 'scroll';
-        } else if (wantsZoom) {
+          _scrollAccumulator.reset();
+        } else if (wantsZoomFallback) {
+          _twoFingerGestureMode = 'zoom';
+          _scale = d.scale;
+        } else if ((d.focalPoint - _twoFingerStartFocalPoint).distance > 8.0 &&
+            !wantsZoomFallback) {
+          _twoFingerGestureMode = 'scroll';
+          _scrollAccumulator.reset();
+        }
+      } else if (_twoFingerGestureMode == 'scroll' &&
+          _twoFingerTracker.activeCount >= 2) {
+        final elapsedMs =
+            (DateTime.now().millisecondsSinceEpoch - _lastScrollUpdateMs)
+                .toDouble();
+        if (_twoFingerTracker.shouldUpgradeScrollToZoom(
+          isAtMinScale: isAtMinScale,
+          elapsedSinceScrollStartMs: elapsedMs,
+        )) {
           _twoFingerGestureMode = 'zoom';
           _scale = d.scale;
         }
       }
 
       if (_twoFingerGestureMode == 'scroll') {
-        // Strictly scroll ONLY — never zoom or pan canvas!
-        _mouseScrollIntegral += d.focalPointDelta.dy / 14.0;
-        while (_mouseScrollIntegral >= 1.0) {
-          inputModel.scroll(1);
-          _mouseScrollIntegral -= 1.0;
+        // Strictly scroll ONLY - never zoom or pan canvas.
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        final dtMs = (nowMs - _lastScrollUpdateMs).toDouble();
+        _lastScrollUpdateMs = nowMs;
+        final (stepX, stepY) = _scrollAccumulator.addFrame(
+          delta: d.focalPointDelta,
+          dtMs: dtMs,
+          naturalDirection: _readBoolOption(kOptionMobileNaturalScroll, defaultValue: false),
+          sensitivity: _readScrollSensitivity(),
+        );
+        if (stepX != 0 || stepY != 0) {
+          inputModel.scrollXY(stepX, stepY);
         }
-        while (_mouseScrollIntegral <= -1.0) {
-          inputModel.scroll(-1);
-          _mouseScrollIntegral += 1.0;
-        }
+        _lastScrollFocalDelta = d.focalPointDelta;
+        _twoFingerScrollActive = true;
       } else if (_twoFingerGestureMode == 'zoom') {
-        final prevScale = ffi.canvasModel.scale;
-        final minScale = ffi.imageModel.minScale;
-        final maxScale = ffi.imageModel.maxScale;
+        final prevScale = currentScale;
         final scaleFactor = d.scale / _scale;
 
         if (scaleFactor < 1.0 &&
             d.scale <= 0.88 &&
             prevScale <= (minScale + 0.005)) {
-          _showZoomToast('Không thể thu nhỏ thêm');
+          _showZoomToast('Fit');
         } else if (scaleFactor > 1.0 &&
             d.scale >= 1.12 &&
             prevScale >= (maxScale - 0.005)) {
-          _showZoomToast('Không thể phóng to thêm');
+          _showZoomToast('${(maxScale * 100).round()}%', force: true);
         }
 
-        // Strictly pinch to zoom + pan canvas ONLY — never scroll!
-        ffi.canvasModel.updateScale(scaleFactor, d.focalPoint);
+        // Single-pass scale + pan: clamps and notifies once per frame.
+        ffi.canvasModel.updateScaleAndPan(
+            scaleFactor, d.focalPoint, d.focalPointDelta);
         _scale = d.scale;
-        ffi.canvasModel.panX(d.focalPointDelta.dx);
-        ffi.canvasModel.panY(d.focalPointDelta.dy);
+        _showZoomToast('${(ffi.canvasModel.scale * 100).round()}%');
       }
     }
   }
@@ -867,6 +1207,20 @@ class _RawTouchGestureDetectorRegionState
               PointerEventToRust(kPointerEventKindTouch, 'scale', 0).toJson()));
     } else {
       // mobile
+      if (_twoFingerScrollActive && !canvasLocked) {
+        _scrollInertiaPending = true;
+        _scrollInertiaTimer?.cancel();
+        _scrollInertiaTimer = Timer(const Duration(milliseconds: 55), () {
+          if (!mounted || !_scrollInertiaPending || canvasLocked) return;
+          _scrollInertiaPending = false;
+          if (_lastScrollFocalDelta.dy.abs() > 14.0) {
+            inputModel.scroll(_lastScrollFocalDelta.dy > 0 ? 1 : -1);
+          }
+        });
+      }
+      _twoFingerScrollActive = false;
+      _lastScrollFocalDelta = Offset.zero;
+      _scrollAccumulator.reset();
       _scale = 1;
     }
     final wasTouchPanActive =
@@ -893,7 +1247,7 @@ class _RawTouchGestureDetectorRegionState
             if (!_threeFingerSwitchedScreen &&
                 _threeFingerAccumDx.abs() >= 60.0) {
               _threeFingerSwitchedScreen = true;
-              HapticFeedback.mediumImpact();
+              _triggerHaptic(medium: true);
               final pi = ffiModel.pi;
               if (pi.displays.length > 1) {
                 final next = _threeFingerAccumDx < 0
@@ -902,21 +1256,22 @@ class _RawTouchGestureDetectorRegionState
                         pi.displays.length;
                 openMonitorInTheSameTab(next, ffi, pi);
                 _showZoomToast(
-                    'Màn hình ${next + 1}/${pi.displays.length}',
+                    'Display ${next + 1}/${pi.displays.length}',
                     force: true);
               } else {
-                _showZoomToast('Chỉ có 1 màn hình', force: true);
+                _showZoomToast('Single display', force: true);
               }
             }
             return;
           }
           _mouseScrollIntegral += d.delta.dy / 4;
-          if (_mouseScrollIntegral > 1) {
+          while (_mouseScrollIntegral >= 1.0) {
             inputModel.scroll(1);
-            _mouseScrollIntegral = 0;
-          } else if (_mouseScrollIntegral < -1) {
+            _mouseScrollIntegral -= 1.0;
+          }
+          while (_mouseScrollIntegral <= -1.0) {
             inputModel.scroll(-1);
-            _mouseScrollIntegral = 0;
+            _mouseScrollIntegral += 1.0;
           }
         };
 

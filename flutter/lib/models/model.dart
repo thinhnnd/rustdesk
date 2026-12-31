@@ -2873,7 +2873,14 @@ class CanvasModel with ChangeNotifier {
   }
 
   // mobile only
-  updateScale(double v, Offset focalPoint) {
+  void updateScale(double v, Offset focalPoint) {
+    updateScaleAndPan(v, focalPoint, Offset.zero);
+  }
+
+  /// Applies scale around [focalPoint] and pan by [panDelta] in a single pass,
+  /// clamping/centering once and notifying listeners once per frame.
+  void updateScaleAndPan(
+      double v, Offset focalPoint, Offset panDelta) {
     if (parent.target?.imageModel.image == null) return;
     final s = _scale;
     _scale *= v;
@@ -2881,18 +2888,58 @@ class CanvasModel with ChangeNotifier {
     final mins = parent.target?.imageModel.minScale ?? 1;
     if (_scale > maxs) _scale = maxs;
     if (_scale < mins) _scale = mins;
-    // (focalPoint.dx - _x_1) / s1 + displayOriginX = (focalPoint.dx - _x_2) / s2 + displayOriginX
-    // _x_2 = focalPoint.dx - (focalPoint.dx - _x_1) / s1 * s2
     _x = focalPoint.dx - (focalPoint.dx - _x) / s * _scale;
     final adjust = getAdjustY();
-    // (focalPoint.dy - _y_1 - adjust) / s1 + displayOriginY = (focalPoint.dy - _y_2 - adjust) / s2 + displayOriginY
-    // _y_2 = focalPoint.dy - adjust - (focalPoint.dy - _y_1 - adjust) / s1 * s2
     _y = focalPoint.dy - adjust - (focalPoint.dy - _y - adjust) / s * _scale;
+    _x += panDelta.dx;
+    _y += panDelta.dy;
     if (isMobile) {
       _clampAndCenterCanvasOffset();
       isMobileCanvasChanged = true;
     }
     notifyListeners();
+  }
+
+  /// Sets scale and canvas offset directly (clamping on mobile) and notifies once.
+  void setScaleAndOffset(double scale, double x, double y) {
+    if (parent.target?.imageModel.image == null) return;
+    final maxs = parent.target?.imageModel.maxScale ?? 1;
+    final mins = parent.target?.imageModel.minScale ?? 1;
+    _scale = scale.clamp(mins, maxs);
+    _x = x;
+    _y = y;
+    if (isMobile) {
+      _clampAndCenterCanvasOffset();
+      isMobileCanvasChanged = true;
+    }
+    notifyListeners();
+  }
+
+  /// Pans by [delta] in a single notification.
+  void panBy(Offset delta) {
+    _x += delta.dx;
+    _y += delta.dy;
+    if (isMobile) {
+      _clampAndCenterCanvasOffset();
+      isMobileCanvasChanged = true;
+    }
+    notifyListeners();
+  }
+
+  /// Ensures [remoteCanvasPoint] remains visible above [keyboardHeight] when
+  /// the soft keyboard opens on mobile, shifting `_y` if needed.
+  void ensureRemotePointVisibleForKeyboard(
+      Offset remoteCanvasPoint, double keyboardHeight) {
+    if (!isMobile || keyboardHeight <= 0 || _size.height <= 0) return;
+    final safeBottom = _size.height - keyboardHeight - 24.0;
+    final screenY = remoteCanvasPoint.dy * _scale + _y + getAdjustY();
+    if (screenY > safeBottom) {
+      final shift = safeBottom - screenY;
+      _y += shift;
+      _clampAndCenterCanvasOffset();
+      isMobileCanvasChanged = true;
+      notifyListeners();
+    }
   }
 
   // For reset canvas to the last view style
