@@ -28,6 +28,16 @@ final Color _kWidgetHighlightColor = Colors.white.withOpacity(0.85);
 const int _kInputTimerInitialDelayMillis = 260;
 const int _kInputTimerIntervalMillis = 155;
 
+// The remote page shows these widgets inside its SafeArea, where MediaQuery still reports the
+// full view size. Lay them out in the area the SafeArea leaves, or a display cutout's inset
+// pushes them past the opposite edge. The Scaffold keeps the bottom inset for its bottom bar.
+Size _getSafeAreaSize(BuildContext context) {
+  final size = MediaQuery.of(context).size;
+  final padding = MediaQueryData.fromView(View.of(context)).padding;
+  return Size(
+      size.width - padding.left - padding.right, size.height - padding.top);
+}
+
 class FloatingMouseWidgets extends StatefulWidget {
   final FFI ffi;
   const FloatingMouseWidgets({
@@ -141,7 +151,7 @@ class _FloatingWheelState extends State<FloatingWheel> {
   }
 
   void _resetPosition() {
-    final size = MediaQuery.of(context).size;
+    final size = _getSafeAreaSize(context);
     setState(() {
       _position = Offset(
         size.width - _wheelWidth - _kSpaceToHorizontalEdge,
@@ -546,19 +556,33 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
     final pos = _loadPositionFromString(ps);
     final size = MediaQuery.of(context).size;
     if (pos == null) {
+      final size = _getSafeAreaSize(context);
       _position = Offset(_getOffsetX(size.width),
           size.height - _kSpaceToVerticalEdge - _kLeftRightButtonHeight);
     } else {
+      final size = _getSafeAreaSize(context);
+      final fitted = _fitSafeArea(pos);
       _position = Offset(
-        pos.dx
-            .clamp(8.0, max(8.0, size.width - _kLeftRightButtonWidth - 8.0))
-            .toDouble(),
-        pos.dy
-            .clamp(8.0, max(8.0, size.height - _kLeftRightButtonHeight - 8.0))
-            .toDouble(),
+        fitted.dx.clamp(8.0, max(8.0, size.width - _kLeftRightButtonWidth - 8.0)).toDouble(),
+        fitted.dy.clamp(8.0, max(8.0, size.height - _kLeftRightButtonHeight - 8.0)).toDouble(),
       );
       _preSavedPos = _position;
     }
+  }
+
+  // 1.5.0 to 1.5.5 laid the buttons out against the full view size on Android 15+, and saved
+  // their default position on close, so a saved position can leave a button partly outside the
+  // SafeArea. Replace only the coordinate that does not fit with its default: pulling the button
+  // in to the edge instead can put both buttons on one spot.
+  Offset _fitSafeArea(Offset pos) {
+    final size = _getSafeAreaSize(context);
+    return Offset(
+        pos.dx + _kLeftRightButtonWidth <= size.width
+            ? pos.dx
+            : _getOffsetX(size.width),
+        pos.dy + _kLeftRightButtonHeight <= size.height
+            ? pos.dy
+            : size.height - _kSpaceToVerticalEdge - _kLeftRightButtonHeight);
   }
 
   void _resetPosition(Orientation ori) {
@@ -582,7 +606,8 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
   }
 
   void _onMoveUpdateDelta(Offset delta) {
-    final size = MediaQuery.of(context).size;
+    final context = this.context;
+    final size = _getSafeAreaSize(context);
     Offset newPosition = _position + delta;
     const double minX = 8.0;
     const double minY = 8.0;

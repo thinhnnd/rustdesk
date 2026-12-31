@@ -283,7 +283,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   // For client side
-  // When swithing from other app to this app, try to sync clipboard.
+  // When switching from other app to this app, try to sync clipboard.
   void trySyncClipboard() {
     gFFI.invokeMethod("try_sync_clipboard");
   }
@@ -2208,6 +2208,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 ],
               )),
           body: Obx(
+          body: Obx(
             () => getRawPointerAndKeyBody(
               Container(
                 color: kColorCanvas,
@@ -2237,30 +2238,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                           children: [
                             Container(
                               color: MyTheme.canvasColor,
-                              child: inputModel.isPhysicalMouse.value
-                                  ? getBodyForMobile()
-                                  : RawTouchGestureDetectorRegion(
-                                      child: getBodyForMobile(),
-                                      ffi: gFFI,
-                                    ),
-                            ),
-                            if (gFFI.ffiModel.touchMode)
-                              FloatingMouse(
-                                ffi: gFFI,
-                              )
-                            else
-                              FloatingMouseWidgets(
-                                ffi: gFFI,
-                              ),
-                            // Thanh phím tắt (Cmd, Alt, Ctrl,...) + Nút mới chuyên ẩn bàn phím nằm trên RawTouchGestureDetectorRegion
-                            Positioned(
-                              left: 0,
-                              right: 0,
-                              bottom: 0,
-                              child: KeyHelpTools(
-                                keyboardIsVisible: kbActive,
-                                showGestureHelp: _alwaysShowShortcuts,
-                                onHideKeyboard: _hideSoftKeyboard,
+                              child: withKeyHelpTools(
+                                inputModel.isPhysicalMouse.value
+                                    ? getBodyForMobile()
+                                    : RawTouchGestureDetectorRegion(
+                                        child: getBodyForMobile(),
+                                        ffi: gFFI,
+                                      ),
                               ),
                             ),
                             _buildDeskInCapsulePill(kbActive),
@@ -2313,14 +2297,17 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         clientClose(sessionId, gFFI);
                       },
                     ),
-                    IconButton(
-                      color: Colors.white,
-                      icon: Icon(Icons.tv),
-                      onPressed: () {
-                        setState(() => _showEdit = false);
-                        showOptions(context, widget.id, gFFI.dialogManager);
-                      },
-                    )
+                    if (bind.mainGetBuildinOption(
+                            key: kOptionHideToolbarDisplaySettings) !=
+                        'Y')
+                      IconButton(
+                        color: Colors.white,
+                        icon: Icon(Icons.tv),
+                        onPressed: () {
+                          setState(() => _showEdit = false);
+                          showOptions(context, widget.id, gFFI.dialogManager);
+                        },
+                      )
                   ] +
                   (isWebDesktop || ffiModel.viewOnly || !ffiModel.keyboard
                       ? []
@@ -2342,14 +2329,17 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                   color: Colors.white,
                                   icon: Icon(Icons.keyboard),
                                   onPressed: openKeyboard),
-                              IconButton(
-                                color: Colors.white,
-                                icon: Icon(gFFI.ffiModel.touchMode
-                                    ? Icons.touch_app
-                                    : Icons.mouse),
-                                onPressed: () => setState(
-                                    () => _showGestureHelp = !_showGestureHelp),
-                              ),
+                              if (bind.mainGetBuildinOption(
+                                      key: kOptionHideToolbarKeyboardSettings) !=
+                                  'Y')
+                                IconButton(
+                                  color: Colors.white,
+                                  icon: Icon(gFFI.ffiModel.touchMode
+                                      ? Icons.touch_app
+                                      : Icons.mouse),
+                                  onPressed: () => setState(
+                                      () => _showGestureHelp = !_showGestureHelp),
+                                ),
                             ]) +
                   (isWeb
                       ? []
@@ -2399,6 +2389,38 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       !gFFI.ffiModel.touchMode &&
       !gFFI.canvasModel.cursorEmbedded &&
       !gFFI.inputModel.relativeMouseMode.value;
+
+  // The key bar sits above the canvas, outside its gesture region: a touch on the bar must not
+  // also reach the canvas recognizers, which would send it to the remote as a mouse event.
+  // The cursor and the touch-mode virtual mouse stay above the bar, as they were inside the canvas
+  // stack. The mouse-mode virtual mouse stays inside the region: see getBodyForMobile.
+  Widget withKeyHelpTools(Widget body) => Stack(children: [
+        Positioned.fill(child: body),
+        Obx(() {
+          final chatKeyboardRequested =
+              gFFI.chatModel.softKeyboardRequested.value;
+          return Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: KeyHelpTools(
+              keyboardIsVisible: keyboardVisibilityController.isVisible &&
+                  (_showEdit || chatKeyboardRequested),
+              showGestureHelp: _alwaysShowShortcuts,
+              onHideKeyboard: _hideSoftKeyboard,
+            ),
+          );
+        }),
+        if (showCursorPaint) CursorPaint(widget.id),
+        if (gFFI.ffiModel.touchMode)
+          FloatingMouse(
+            ffi: gFFI,
+          )
+        else
+          FloatingMouseWidgets(
+            ffi: gFFI,
+          ),
+      ]);
 
   Widget getBodyForMobile() {
     Provider.of<FfiModel>(context);
@@ -2586,6 +2608,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       VoiceCallStatus.waitingForResponse,
       VoiceCallStatus.connected
     ].contains(gFFI.chatModel.voiceCallStatus.value);
+    if (!isInVoice &&
+        bind.mainGetBuildinOption(key: kOptionHideToolbarVoiceCall) == 'Y') {
+      onPressedTextChat(id);
+      return;
+    }
     final menus = [
       makeTextMenu('Text chat', Icon(Icons.message, color: MyTheme.accent),
           () => onPressedTextChat(widget.id)),

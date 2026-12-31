@@ -118,7 +118,9 @@ class _RawTouchGestureDetectorRegionState
   // `onDoubleTap()` does not provide the position of the tap event.
   Offset _lastPosOfDoubleTapDown = Offset.zero;
   bool _touchModePanStarted = false;
+  bool _touchModePanStarted = false;
   bool _touchModePanIsCanvasMove = false;
+  bool _holdDragPressed = false;
   int _touchModeDownTimeMs = 0;
   Offset _touchModeDownLocalPos = Offset.zero;
   Timer? _shortPressDragHintTimer;
@@ -560,8 +562,11 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
-    if (!handleTouch) {
+    final mobile = isWeb ? !isWebDesktop : isMobile;
+    if (mobile && !ffiModel.touchMode) {
       if (isSpecialHoldDragActive) return;
+      if (!inputModel.keyboardPerm || inputModel.isViewCamera) return;
+      _holdDragPressed = true;
       await inputModel.sendMouse('down', MouseButtons.left);
     }
   }
@@ -576,13 +581,11 @@ class _RawTouchGestureDetectorRegionState
     }
   }
 
-  onHoldDragEnd(DragEndDetails d) async {
-    if (isNotTouchBasedDevice()) {
-      return;
-    }
-    if (!handleTouch) {
-      await inputModel.sendMouse('up', MouseButtons.left);
-    }
+  Future<void> onHoldDragEnd([DragEndDetails? details]) async {
+    // The recognizer also cancels rejected gestures that never started a drag.
+    if (!_holdDragPressed) return;
+    _holdDragPressed = false;
+    await inputModel.sendMouse('up', MouseButtons.left);
   }
 
   bool _oneFingerPanBlocked = false;
@@ -875,7 +878,6 @@ class _RawTouchGestureDetectorRegionState
     }
   }
 
-  get onHoldDragCancel => null;
   get onThreeFingerVerticalDragStart => ffi.ffiModel.isPeerAndroid
       ? null
       : (DragStartDetails d) {
@@ -949,6 +951,14 @@ class _RawTouchGestureDetectorRegionState
           ..onLongPressMoveUpdate = onLongPressMoveUpdate;
       }),
       // Customized
+      HoldTapMoveGestureRecognizer:
+          GestureRecognizerFactoryWithHandlers<HoldTapMoveGestureRecognizer>(
+              () => HoldTapMoveGestureRecognizer(),
+              (instance) => instance
+                ..onHoldDragStart = onHoldDragStart
+                ..onHoldDragUpdate = onHoldDragUpdate
+                ..onHoldDragCancel = onHoldDragEnd
+                ..onHoldDragEnd = onHoldDragEnd),
       DoubleFinerTapGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<DoubleFinerTapGestureRecognizer>(
               () => DoubleFinerTapGestureRecognizer(), (instance) {
