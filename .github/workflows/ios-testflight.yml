@@ -19,10 +19,6 @@
 name: iOS TestFlight
 
 on:
-  push:
-    branches:
-      - master
-      - ci/ios-testflight
   workflow_dispatch:
 
 concurrency:
