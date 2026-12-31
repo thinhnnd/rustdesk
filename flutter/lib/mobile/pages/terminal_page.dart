@@ -27,6 +27,8 @@ Widget _buildTerminalViewForPlatform({
   required bool reportTouchInput,
   required Terminal terminal,
   required TerminalController controller,
+  required FocusNode focusNode,
+  required bool autofocus,
   required TerminalStyle textStyle,
   required EdgeInsets padding,
   required bool deleteDetection,
@@ -38,7 +40,8 @@ Widget _buildTerminalViewForPlatform({
     return TerminalMouseInteraction(
       terminal,
       controller: controller,
-      autofocus: true,
+      focusNode: focusNode,
+      autofocus: autofocus,
       textStyle: textStyle,
       deleteDetection: deleteDetection,
       reportTouchInput: reportTouchInput,
@@ -52,7 +55,8 @@ Widget _buildTerminalViewForPlatform({
   return TerminalView(
     terminal,
     controller: controller,
-    autofocus: true,
+    focusNode: focusNode,
+    autofocus: autofocus,
     textStyle: textStyle,
     deleteDetection: deleteDetection,
     shortcuts: shortcuts,
@@ -106,6 +110,8 @@ class _TerminalPageState extends State<TerminalPage>
   double _sysKeyboardHeight = 0;
   Timer? _keyboardDebounce;
   final GlobalKey _keyboardKey = GlobalKey();
+  final FocusNode _terminalFocusNode = FocusNode();
+  bool _keyboardRequested = false;
   double _keyboardHeight = 0;
   late bool _showTerminalExtraKeys;
   // Ctrl lock state for virtual keyboard: active key presses are mapped to control codes
@@ -132,6 +138,7 @@ class _TerminalPageState extends State<TerminalPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _terminalFocusNode.addListener(_onTerminalFocusChanged);
 
     if (isWeb) {
       loadLocalTerminalFontIfNeeded();
@@ -342,12 +349,38 @@ class _TerminalPageState extends State<TerminalPage>
     }
   }
 
+  void _onTerminalFocusChanged() {
+    if (!mounted) return;
+    setState(() {
+      if (!_terminalFocusNode.hasFocus && _sysKeyboardHeight <= 0) {
+        _keyboardRequested = false;
+      }
+    });
+  }
+
+  void _toggleSoftKeyboard() {
+    HapticFeedback.selectionClick();
+    final currentlyOpen = _sysKeyboardHeight > 0 || _terminalFocusNode.hasFocus;
+    if (currentlyOpen) {
+      _terminalFocusNode.unfocus();
+      FocusManager.instance.primaryFocus?.unfocus();
+      SystemChannels.textInput.invokeMethod('TextInput.hide');
+      setState(() => _keyboardRequested = false);
+    } else {
+      _terminalFocusNode.requestFocus();
+      SystemChannels.textInput.invokeMethod('TextInput.show');
+      setState(() => _keyboardRequested = true);
+    }
+  }
+
   @override
   void dispose() {
     // Unregister terminal model from FFI
     _ffi.unregisterTerminalModel(widget.terminalId);
     _terminalModel.dispose();
     _keyboardDebounce?.cancel();
+    _terminalFocusNode.removeListener(_onTerminalFocusChanged);
+    _terminalFocusNode.dispose();
     _terminalClipboardNotice.clear();
     _terminalClipboardNoticeController?.close();
     WidgetsBinding.instance.removeObserver(this);
@@ -361,8 +394,12 @@ class _TerminalPageState extends State<TerminalPage>
 
     _keyboardDebounce?.cancel();
     _keyboardDebounce = Timer(const Duration(milliseconds: 20), () {
+      if (!mounted) return;
       final bottomInset = MediaQuery.of(context).viewInsets.bottom;
       setState(() {
+        if (_sysKeyboardHeight > 0 && bottomInset <= 0) {
+          _keyboardRequested = false;
+        }
         _sysKeyboardHeight = bottomInset;
       });
     });
@@ -433,6 +470,21 @@ class _TerminalPageState extends State<TerminalPage>
   }
 
   Widget buildBody() {
+    final showExtraKeysNow = _showTerminalExtraKeys &&
+        (!isMobile ||
+            _sysKeyboardHeight > 0 ||
+            _terminalFocusNode.hasFocus ||
+            _keyboardRequested);
+    if (!showExtraKeysNow) {
+      _keyboardHeight = 0;
+    } else if (_keyboardHeight == 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _keyboardKey.currentContext != null) {
+          setState(_updateKeyboardHeight);
+        }
+      });
+    }
+
     final scaffold = Scaffold(
       resizeToAvoidBottomInset: false, // Disable automatic layout adjustment; manually control UI updates to prevent flickering when the keyboard shows/hides
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
@@ -449,6 +501,8 @@ class _TerminalPageState extends State<TerminalPage>
                     reportTouchInput: isIOS,
                     terminal: _terminalModel.terminal,
                     controller: _terminalModel.terminalController,
+                    focusNode: _terminalFocusNode,
+                    autofocus: !isMobile,
                     textStyle: _getTerminalStyle(),
                     // The following comment is from xterm.dart source code:
                     // Workaround to detect delete key for platforms and IMEs that do not
@@ -479,9 +533,9 @@ class _TerminalPageState extends State<TerminalPage>
               ),
             ),
           ),
-          if (_showTerminalExtraKeys) _buildFloatingKeyboard(),
-          // iOS-style circular close button in top-right corner
-          if (isIOS) _buildCloseButton(),
+          if (showExtraKeysNow) _buildFloatingKeyboard(),
+          // Mobile floating keyboard toggle and iOS circular close button
+          if (isMobile) _buildTopRightControls(),
         ],
       ),
     );
@@ -540,45 +594,87 @@ class _TerminalPageState extends State<TerminalPage>
     return scaffold;
   }
 
-  Widget _buildCloseButton() {
+  Widget _buildTopRightControls() {
+    final kbOpen =
+        _sysKeyboardHeight > 0 || _terminalFocusNode.hasFocus || _keyboardRequested;
     return Positioned(
       top: 0,
       right: 0,
       child: SafeArea(
         minimum: const EdgeInsets.only(
-          top: 16, // iOS standard margin
-          right: 16, // iOS standard margin
+          top: 16,
+          right: 16,
         ),
-        child: Semantics(
-          button: true,
-          label: translate('Close'),
-          child: Container(
-            width: 44, // iOS standard tap target size
-            height: 44,
-            decoration: BoxDecoration(
-              color: Colors.black.withOpacity(0.5), // Half transparency
-              shape: BoxShape.circle,
-            ),
-            child: Material(
-              color: Colors.transparent,
-              shape: const CircleBorder(),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                customBorder: const CircleBorder(),
-                onTap: () {
-                  _exitTerminalPage();
-                },
-                child: Tooltip(
-                  message: translate('Close'),
-                  child: const Icon(
-                    Icons.chevron_left, // iOS-style back arrow
-                    color: Colors.white,
-                    size: 28,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Semantics(
+              button: true,
+              label: translate(kbOpen ? 'Hide keyboard' : 'Show keyboard'),
+              child: Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: kbOpen
+                      ? const Color(0xFFD9A441).withOpacity(0.85)
+                      : Colors.black.withOpacity(0.5),
+                  shape: BoxShape.circle,
+                ),
+                child: Material(
+                  color: Colors.transparent,
+                  shape: const CircleBorder(),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    customBorder: const CircleBorder(),
+                    onTap: _toggleSoftKeyboard,
+                    child: Tooltip(
+                      message:
+                          translate(kbOpen ? 'Hide keyboard' : 'Show keyboard'),
+                      child: Icon(
+                        kbOpen
+                            ? Icons.keyboard_hide_rounded
+                            : Icons.keyboard_rounded,
+                        color: Colors.white,
+                        size: 22,
+                      ),
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
+            if (isIOS) ...[
+              const SizedBox(width: 10),
+              Semantics(
+                button: true,
+                label: translate('Close'),
+                child: Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: Colors.black.withOpacity(0.5),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Material(
+                    color: Colors.transparent,
+                    shape: const CircleBorder(),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: _exitTerminalPage,
+                      child: Tooltip(
+                        message: translate('Close'),
+                        child: const Icon(
+                          Icons.chevron_left,
+                          color: Colors.white,
+                          size: 28,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ],
         ),
       ),
     );

@@ -237,7 +237,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           final currentFps = await bind.sessionGetOption(
               sessionId: sessionId, arg: 'custom-fps');
           if (currentFps == null || currentFps.isEmpty) {
-            await bind.sessionSetCustomFps(sessionId: sessionId, fps: 30);
+            final currentQuality =
+                await bind.sessionGetImageQuality(sessionId: sessionId);
+            if (currentQuality == null || currentQuality.isEmpty) {
+              await bind.sessionSetCustomImageQuality(
+                sessionId: sessionId,
+                value: kMobileBitrateQuality30Fps,
+              );
+            }
+            await bind.sessionSetCustomFps(
+              sessionId: sessionId,
+              fps: kMobileFps30,
+            );
           }
         }());
       }
@@ -1990,10 +2001,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           buildSwitchRow(
             title: 'Edge Auto-Pan When Zoomed',
             value: bind.mainGetLocalOption(key: kOptionMobileEdgeAutoPan) != 'N',
-            onChanged: (v) {
-              bind.mainSetLocalOption(
+            onChanged: (v) async {
+              await bind.mainSetLocalOption(
                   key: kOptionMobileEdgeAutoPan, value: v ? 'Y' : 'N');
-              setState(() {});
+              if (mounted) setState(() {});
             },
           ),
           const Divider(
@@ -2001,10 +2012,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           buildSwitchRow(
             title: 'Touch Precision Loupe',
             value: bind.mainGetLocalOption(key: kOptionMobileTouchLoupe) != 'N',
-            onChanged: (v) {
-              bind.mainSetLocalOption(
+            onChanged: (v) async {
+              await bind.mainSetLocalOption(
                   key: kOptionMobileTouchLoupe, value: v ? 'Y' : 'N');
-              setState(() {});
+              if (mounted) setState(() {});
             },
           ),
           const Divider(
@@ -2012,10 +2023,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           buildSwitchRow(
             title: 'Natural Scroll Direction',
             value: bind.mainGetLocalOption(key: kOptionMobileNaturalScroll) == 'Y',
-            onChanged: (v) {
-              bind.mainSetLocalOption(
+            onChanged: (v) async {
+              await bind.mainSetLocalOption(
                   key: kOptionMobileNaturalScroll, value: v ? 'Y' : 'N');
-              setState(() {});
+              if (mounted) setState(() {});
             },
           ),
           const Divider(
@@ -2023,10 +2034,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           buildSwitchRow(
             title: 'Haptic Feedback',
             value: bind.mainGetLocalOption(key: kOptionMobileHapticFeedback) != 'N',
-            onChanged: (v) {
-              bind.mainSetLocalOption(
+            onChanged: (v) async {
+              await bind.mainSetLocalOption(
                   key: kOptionMobileHapticFeedback, value: v ? 'Y' : 'N');
-              setState(() {});
+              if (mounted) setState(() {});
             },
           ),
           if (ffiModel.pi.platform == kPeerPlatformMacOS) ...[
@@ -2035,10 +2046,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             buildSwitchRow(
               title: 'macOS Vietnamese IME Pacing',
               value: bind.mainGetLocalOption(key: kOptionMacOsImePacing) != 'N',
-              onChanged: (v) {
-                bind.mainSetLocalOption(
+              onChanged: (v) async {
+                await bind.mainSetLocalOption(
                     key: kOptionMacOsImePacing, value: v ? 'Y' : 'N');
-                setState(() {});
+                if (mounted) setState(() {});
               },
             ),
           ],
@@ -2066,11 +2077,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       min: 0.5,
                       max: 2.0,
                       divisions: 15,
-                      onChanged: (v) {
-                        bind.mainSetLocalOption(
+                      onChanged: (v) async {
+                        await bind.mainSetLocalOption(
                             key: kOptionMobileScrollSensitivity,
                             value: v.toStringAsFixed(2));
-                        setState(() {});
+                        if (mounted) setState(() {});
                       },
                     ),
                   ),

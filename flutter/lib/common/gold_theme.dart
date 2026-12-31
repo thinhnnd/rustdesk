@@ -184,11 +184,11 @@ class GoldSectionCard extends StatelessWidget {
               ),
             ),
           ),
-        Container(
-          decoration: BoxDecoration(
-            color: GoldTheme.surface(context),
+        Material(
+          color: GoldTheme.surface(context),
+          shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: GoldTheme.border(context), width: 1),
+            side: BorderSide(color: GoldTheme.border(context), width: 1),
           ),
           clipBehavior: Clip.antiAlias,
           child: Padding(padding: padding!, child: child),

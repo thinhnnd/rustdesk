@@ -19,6 +19,14 @@ import 'package:flutter_hbb/mobile/widgets/dialog.dart' as mobile_dialog;
 import 'package:flutter_hbb/mobile/pages/remote_page.dart'
     show getResolutionMenu, getVirtualDisplayMenu;
 
+const int kMobileFps30 = 30;
+const int kMobileBitrateQuality30Fps = 65;
+const int kMobileFps60 = 60;
+const int kMobileBitrateQuality60Fps = 90;
+
+int mobileOptimalQualityForFps(int fps) =>
+    fps >= kMobileFps60 ? kMobileBitrateQuality60Fps : kMobileBitrateQuality30Fps;
+
 /// Embeddable Display, Network Security & Quality panel used inside RemotePage's
 /// in-stack popover (avoids ModalBottomSheet drag/dismiss glitches in landscape).
 class GoldDisplayPanel extends StatefulWidget {
@@ -60,7 +68,9 @@ class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
   @override
   void initState() {
     super.initState();
-    unawaited(_loadOptions());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_loadOptions());
+    });
   }
 
   Future<void> _loadOptions() async {
@@ -68,61 +78,149 @@ class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
     final id = widget.id;
     final pi = ffi.ffiModel.pi;
     final sessionId = ffi.sessionId;
+
+    List<TRadioMenu<String>> viewStyleRadios = const [];
+    List<TRadioMenu<String>> imageQualityRadios = const [];
+    List<TRadioMenu<String>> codecRadios = const [];
+    List<TToggleMenu> cursorToggles = const [];
+    List<TToggleMenu> displayToggles = const [];
+    List<TToggleMenu> privacyModeList = const [];
+    bool kbdMapSupported = false;
+    bool kbdTranslateSupported = false;
+    bool kbdLegacySupported = false;
+    String kbdCurrentMode = '';
+    String? fpsOption;
+
     try {
-      final viewStyleRadios = await toolbarViewStyle(context, id, ffi);
-      final imageQualityRadios = await toolbarImageQuality(context, id, ffi);
-      final codecRadios = await toolbarCodec(context, id, ffi);
-      final cursorToggles = await toolbarCursor(context, id, ffi);
-      final displayToggles = await toolbarDisplayToggle(context, id, ffi);
-      final kbdMapSupported = bind.sessionIsKeyboardModeSupported(
+      viewStyleRadios = await toolbarViewStyle(context, id, ffi);
+    } catch (e) {
+      debugPrint('GoldDisplayPanel viewStyle load error: $e');
+    }
+    if (!mounted) return;
+
+    try {
+      imageQualityRadios = await toolbarImageQuality(context, id, ffi);
+    } catch (e) {
+      debugPrint('GoldDisplayPanel imageQuality load error: $e');
+    }
+    if (!mounted) return;
+
+    try {
+      codecRadios = await toolbarCodec(context, id, ffi);
+    } catch (e) {
+      debugPrint('GoldDisplayPanel codec load error: $e');
+    }
+    if (!mounted) return;
+
+    try {
+      cursorToggles = await toolbarCursor(context, id, ffi);
+    } catch (e) {
+      debugPrint('GoldDisplayPanel cursor load error: $e');
+    }
+    if (!mounted) return;
+
+    try {
+      displayToggles = await toolbarDisplayToggle(context, id, ffi);
+    } catch (e) {
+      debugPrint('GoldDisplayPanel displayToggle load error: $e');
+    }
+    if (!mounted) return;
+
+    try {
+      kbdMapSupported = bind.sessionIsKeyboardModeSupported(
           sessionId: sessionId, mode: kKeyMapMode);
-      final kbdTranslateSupported = bind.sessionIsKeyboardModeSupported(
+      kbdTranslateSupported = bind.sessionIsKeyboardModeSupported(
           sessionId: sessionId, mode: kKeyTranslateMode);
-      final kbdLegacySupported = bind.sessionIsKeyboardModeSupported(
+      kbdLegacySupported = bind.sessionIsKeyboardModeSupported(
           sessionId: sessionId, mode: kKeyLegacyMode);
-      final kbdCurrentMode =
-          await bind.sessionGetKeyboardMode(sessionId: sessionId) ??
-              kKeyLegacyMode;
-      final fpsOption =
+      kbdCurrentMode =
+          await bind.sessionGetKeyboardMode(sessionId: sessionId) ?? '';
+    } catch (e) {
+      debugPrint('GoldDisplayPanel keyboardMode load error: $e');
+    }
+    if (!mounted) return;
+
+    try {
+      fpsOption =
           await bind.sessionGetOption(sessionId: sessionId, arg: 'custom-fps');
+    } catch (e) {
+      debugPrint('GoldDisplayPanel custom-fps load error: $e');
+    }
+    if (!mounted) return;
+
+    try {
       final privacyModeState = PrivacyModeState.find(id);
-      List<TToggleMenu> privacyModeList = [];
       if ((pi.features.privacyMode && ffi.ffiModel.keyboard) ||
           privacyModeState.isNotEmpty) {
         privacyModeList =
             toolbarPrivacyMode(privacyModeState, context, id, ffi);
       }
+    } catch (e) {
+      debugPrint('GoldDisplayPanel privacyMode load error: $e');
+    }
+    if (!mounted) return;
 
-      if (!mounted) return;
-      setState(() {
-        _viewStyleRadios = viewStyleRadios;
-        _imageQualityRadios = imageQualityRadios;
-        _codecRadios = codecRadios;
-        _cursorToggles = cursorToggles;
-        _displayToggles = displayToggles;
-        _privacyModeList = privacyModeList;
-        _kbdMapSupported = kbdMapSupported;
-        _kbdTranslateSupported = kbdTranslateSupported;
-        _kbdLegacySupported = kbdLegacySupported;
-        _selectedKeyboardMode = kbdCurrentMode;
-        _selectedViewStyle =
-            viewStyleRadios.isNotEmpty ? viewStyleRadios[0].groupValue : '';
-        _selectedQuality = imageQualityRadios.isNotEmpty
-            ? imageQualityRadios[0].groupValue
-            : '';
-        _selectedCodec =
-            codecRadios.isNotEmpty ? codecRadios[0].groupValue : '';
-        _selectedFps = (fpsOption == '60') ? '60' : '30';
-        _cursorValues = cursorToggles.map((e) => e.value).toList();
-        _displayValues = displayToggles.map((e) => e.value).toList();
-        _privacyValues = privacyModeList.map((e) => e.value).toList();
-        _loading = false;
-      });
-    } catch (_) {
-      if (mounted) {
-        setState(() => _loading = false);
+    String selectedViewStyle =
+        viewStyleRadios.isNotEmpty ? viewStyleRadios[0].groupValue : '';
+    if (selectedViewStyle.isEmpty) {
+      final fallback = bind.mainGetUserDefaultOption(key: kOptionViewStyle);
+      selectedViewStyle =
+          fallback.isNotEmpty ? fallback : kRemoteViewStyleAdaptive;
+    }
+
+    String selectedQuality =
+        imageQualityRadios.isNotEmpty ? imageQualityRadios[0].groupValue : '';
+    if (selectedQuality.isEmpty) {
+      final fallback = bind.mainGetUserDefaultOption(key: kOptionImageQuality);
+      selectedQuality =
+          fallback.isNotEmpty ? fallback : kRemoteImageQualityBalanced;
+    }
+
+    String selectedCodec =
+        codecRadios.isNotEmpty ? codecRadios[0].groupValue : '';
+    if (selectedCodec.isEmpty) {
+      final fallback =
+          bind.mainGetUserDefaultOption(key: kOptionCodecPreference);
+      selectedCodec = fallback.isNotEmpty ? fallback : 'auto';
+    }
+
+    String selectedKeyboardMode = kbdCurrentMode;
+    if (selectedKeyboardMode.isEmpty) {
+      if (kbdMapSupported) {
+        selectedKeyboardMode = kKeyMapMode;
+      } else if (kbdTranslateSupported) {
+        selectedKeyboardMode = kKeyTranslateMode;
+      } else if (kbdLegacySupported) {
+        selectedKeyboardMode = kKeyLegacyMode;
+      } else {
+        selectedKeyboardMode = kKeyLegacyMode;
       }
     }
+
+    final selectedFps = int.tryParse(fpsOption ?? '') == kMobileFps60
+        ? '$kMobileFps60'
+        : '$kMobileFps30';
+
+    setState(() {
+      _viewStyleRadios = viewStyleRadios;
+      _imageQualityRadios = imageQualityRadios;
+      _codecRadios = codecRadios;
+      _cursorToggles = cursorToggles;
+      _displayToggles = displayToggles;
+      _privacyModeList = privacyModeList;
+      _kbdMapSupported = kbdMapSupported;
+      _kbdTranslateSupported = kbdTranslateSupported;
+      _kbdLegacySupported = kbdLegacySupported;
+      _selectedKeyboardMode = selectedKeyboardMode;
+      _selectedViewStyle = selectedViewStyle;
+      _selectedQuality = selectedQuality;
+      _selectedCodec = selectedCodec;
+      _selectedFps = selectedFps;
+      _cursorValues = cursorToggles.map((e) => e.value).toList();
+      _displayValues = displayToggles.map((e) => e.value).toList();
+      _privacyValues = privacyModeList.map((e) => e.value).toList();
+      _loading = false;
+    });
   }
 
   Widget _buildNetworkStatusCard(BuildContext ctx) {
@@ -340,6 +438,7 @@ class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
                     ),
                     onSelected: (v) async {
                       if (!v) return;
+                      HapticFeedback.selectionClick();
                       setState(() => _selectedKeyboardMode = entry.$1);
                       await bind.sessionSetKeyboardMode(
                         sessionId: sessionId,
@@ -513,9 +612,10 @@ class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
                               onTap: e.onChanged == null
                                   ? null
                                   : () {
-                                      e.onChanged!(e.value);
+                                      HapticFeedback.selectionClick();
                                       setState(
                                           () => _selectedViewStyle = e.value);
+                                      e.onChanged!(e.value);
                                     },
                             ),
                           if (_selectedViewStyle == kRemoteViewStyleCustom)
@@ -550,9 +650,18 @@ class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
                               onTap: e.onChanged == null
                                   ? null
                                   : () {
+                                      HapticFeedback.selectionClick();
+                                      if (e.value ==
+                                          kRemoteImageQualityCustom) {
+                                        widget.onClose();
+                                        e.onChanged!(e.value);
+                                        return;
+                                      }
                                       e.onChanged!(e.value);
-                                      setState(
-                                          () => _selectedQuality = e.value);
+                                      setState(() {
+                                        _selectedQuality = e.value;
+                                        _selectedFps = '$kMobileFps30';
+                                      });
                                     },
                             ),
                           const Divider(height: 1),
@@ -567,6 +676,15 @@ class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
                                     color: muted,
                                     fontSize: 12.0,
                                     fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  translate(
+                                      'Auto-tuned bitrate (1.3x / 1.8x)'),
+                                  style: TextStyle(
+                                    color: muted,
+                                    fontSize: 11.0,
                                   ),
                                 ),
                                 const SizedBox(height: 8),
@@ -598,11 +716,23 @@ class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
                                         ),
                                         onSelected: (v) async {
                                           if (!v) return;
-                                          setState(
-                                              () => _selectedFps = option.$1);
+                                          HapticFeedback.selectionClick();
+                                          final fps = int.parse(option.$1);
+                                          final quality =
+                                              mobileOptimalQualityForFps(fps);
+                                          setState(() {
+                                            _selectedFps = option.$1;
+                                            _selectedQuality =
+                                                kRemoteImageQualityCustom;
+                                          });
+                                          await bind
+                                              .sessionSetCustomImageQuality(
+                                            sessionId: sessionId,
+                                            value: quality,
+                                          );
                                           await bind.sessionSetCustomFps(
                                             sessionId: sessionId,
-                                            fps: int.parse(option.$1),
+                                            fps: fps,
                                           );
                                         },
                                       ),
@@ -656,6 +786,7 @@ class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
                                         onSelected: !enabled
                                             ? null
                                             : (_) {
+                                                HapticFeedback.selectionClick();
                                                 e.onChanged!(e.value);
                                                 setState(() =>
                                                     _selectedCodec = e.value);
@@ -693,6 +824,7 @@ class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
                               onChanged: e.onChanged == null
                                   ? null
                                   : (v) {
+                                      HapticFeedback.selectionClick();
                                       e.onChanged!(v);
                                       setState(() => _cursorValues[idx] = v);
                                     },
@@ -719,6 +851,7 @@ class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
                                 onChanged: e.onChanged == null
                                     ? null
                                     : (v) {
+                                        HapticFeedback.selectionClick();
                                         e.onChanged!(v);
                                         setState(() => _displayValues[idx] = v);
                                       },
@@ -732,6 +865,7 @@ class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
                                 onChanged: _privacyModeList[0].onChanged == null
                                     ? null
                                     : (v) {
+                                        HapticFeedback.selectionClick();
                                         _privacyModeList[0].onChanged!(v);
                                         setState(() => _privacyValues[0] = v);
                                       },
