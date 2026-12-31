@@ -387,9 +387,15 @@ class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
           ),
           const Divider(height: 1),
           Flexible(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
-              child: Column(
+            child: Scrollbar(
+              thumbVisibility:
+                  MediaQuery.of(context).size.width >
+                  MediaQuery.of(context).size.height,
+              child: SingleChildScrollView(
+                physics: const AlwaysScrollableScrollPhysics(
+                    parent: BouncingScrollPhysics()),
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
+                child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   _buildNetworkStatusCard(context),
@@ -760,6 +766,7 @@ class _GoldDisplayPanelState extends State<GoldDisplayPanel> {
                   ],
                 ],
               ),
+              ),
             ),
           ),
         ],
@@ -1046,9 +1053,13 @@ class _GoldActionsPanelState extends State<GoldActionsPanel> {
           ),
           const Divider(height: 1),
           Flexible(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
-              child: Column(
+            child: Scrollbar(
+              thumbVisibility: isLandscape,
+              child: SingleChildScrollView(
+                physics: const AlwaysScrollableScrollPhysics(
+                    parent: BouncingScrollPhysics()),
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
+                child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   GridView.count(
@@ -1097,6 +1108,7 @@ class _GoldActionsPanelState extends State<GoldActionsPanel> {
                     ),
                   ],
                 ],
+              ),
               ),
             ),
           ),

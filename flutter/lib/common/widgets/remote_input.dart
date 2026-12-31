@@ -256,6 +256,7 @@ class _RawTouchGestureDetectorRegionState
   void _smoothResetOrZoom({Offset? focalPoint}) {
     if (!isMobile || canvasLocked) return;
     _triggerHaptic();
+    _bumpZoomHudTimer();
     final canvas = ffi.canvasModel;
     final minScale = ffi.imageModel.minScale;
     final maxScale = ffi.imageModel.maxScale;
@@ -354,18 +355,52 @@ class _RawTouchGestureDetectorRegionState
 
   String? _zoomToastMessage;
   Timer? _zoomToastTimer;
+  Timer? _zoomHudAutoHideTimer;
+  bool _zoomHudVisible = false;
   bool _zoomLimitToastShownInGesture = false;
+  int _lastTapTimeMs = 0;
+  Offset _lastTapLocalPos = Offset.zero;
+
+  void _checkDoubleTapHaptic(Offset localPos) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final dt = now - _lastTapTimeMs;
+    final dist = (localPos - _lastTapLocalPos).distance;
+    _lastTapTimeMs = now;
+    _lastTapLocalPos = localPos;
+    if (dt > 0 && dt <= 320 && dist <= 36.0) {
+      _triggerHaptic(medium: false);
+      _lastTapTimeMs = 0;
+    }
+  }
+
+  void _bumpZoomHudTimer() {
+    _zoomHudAutoHideTimer?.cancel();
+    if (mounted && !_zoomHudVisible) {
+      setState(() => _zoomHudVisible = true);
+    } else {
+      _zoomHudVisible = true;
+    }
+    _zoomHudAutoHideTimer = Timer(const Duration(seconds: 5), () {
+      if (mounted) {
+        setState(() {
+          _zoomHudVisible = false;
+          _zoomToastMessage = null;
+        });
+      }
+    });
+  }
 
   void _showZoomToast(String message, {bool force = false}) {
     if (_zoomLimitToastShownInGesture && !force) return;
     _zoomLimitToastShownInGesture = true;
+    _bumpZoomHudTimer();
     _zoomToastTimer?.cancel();
     if (mounted) {
       setState(() {
         _zoomToastMessage = message;
       });
     }
-    _zoomToastTimer = Timer(const Duration(milliseconds: 950), () {
+    _zoomToastTimer = Timer(const Duration(milliseconds: 1200), () {
       if (mounted) {
         setState(() {
           _zoomToastMessage = null;
@@ -396,6 +431,7 @@ class _RawTouchGestureDetectorRegionState
     _momentumController.dispose();
     _zoomAnimController.dispose();
     _zoomToastTimer?.cancel();
+    _zoomHudAutoHideTimer?.cancel();
     _shortPressDragHintTimer?.cancel();
     _edgeAutoPanTimer?.cancel();
     _scrollInertiaTimer?.cancel();
@@ -479,6 +515,7 @@ class _RawTouchGestureDetectorRegionState
         if (isMobile &&
             remoteImage != null &&
             remoteRect != null &&
+            _zoomHudVisible &&
             (isZoomed || _zoomToastMessage != null))
           Positioned(
             top: MediaQuery.of(context).padding.top + 68.0,
@@ -514,8 +551,8 @@ class _RawTouchGestureDetectorRegionState
                         Text(
                           _zoomToastMessage ??
                               (isZoomed
-                                  ? '${(scale * 100).round()}%'
-                                  : 'Fit'),
+                                  ? '${minScale > 0 ? (scale / minScale * 100).round() : (scale * 100).round()}%'
+                                  : '100%'),
                           style: const TextStyle(
                             color: Color(0xFFF3F4F6),
                             fontSize: 12.5,
@@ -633,6 +670,7 @@ class _RawTouchGestureDetectorRegionState
               await ffi.cursorModel.moveToRemotePos(lastTapDownRemotePos);
         }
         if (isMoved) {
+          _checkDoubleTapHaptic(d.localPosition);
           // If pan already handled 'down', don't send it again.
           if (lastTapDownDetails != null && !touchModePanStarted) {
             await inputModel.tapDown(MouseButtons.left);
@@ -660,6 +698,7 @@ class _RawTouchGestureDetectorRegionState
         return;
       }
       // Mobile, "Mouse mode"
+      _checkDoubleTapHaptic(_lastTapDownPositionForMouseMode ?? Offset.zero);
       await _enqueueTap(() async {
         await ffi.cursorModel.syncCursorPosition();
         await inputModel.tapDown(MouseButtons.left);
@@ -699,6 +738,7 @@ class _RawTouchGestureDetectorRegionState
         return;
       }
     }
+    _triggerHaptic();
     await inputModel.tap(MouseButtons.left);
     await inputModel.tap(MouseButtons.left);
   }
@@ -1123,6 +1163,7 @@ class _RawTouchGestureDetectorRegionState
                 d.scale <= 0.88 &&
                 _twoFingerTracker.focalDelta.distance < 24.0)) {
           _twoFingerGestureMode = 'min_zoom_blocked';
+          _bumpZoomHudTimer();
           _showZoomToast('Fit');
           return;
         }
@@ -1175,6 +1216,7 @@ class _RawTouchGestureDetectorRegionState
       } else if (_twoFingerGestureMode == 'zoom') {
         final prevScale = currentScale;
         final scaleFactor = d.scale / _scale;
+        _bumpZoomHudTimer();
 
         if (scaleFactor < 1.0 &&
             d.scale <= 0.88 &&
@@ -1183,14 +1225,19 @@ class _RawTouchGestureDetectorRegionState
         } else if (scaleFactor > 1.0 &&
             d.scale >= 1.12 &&
             prevScale >= (maxScale - 0.005)) {
-          _showZoomToast('${(maxScale * 100).round()}%', force: true);
+          final pct =
+              minScale > 0 ? (maxScale / minScale * 100).round() : (maxScale * 100).round();
+          _showZoomToast('$pct%', force: true);
         }
 
         // Single-pass scale + pan: clamps and notifies once per frame.
         ffi.canvasModel.updateScaleAndPan(
             scaleFactor, d.focalPoint, d.focalPointDelta);
         _scale = d.scale;
-        _showZoomToast('${(ffi.canvasModel.scale * 100).round()}%');
+        final curPct = minScale > 0
+            ? (ffi.canvasModel.scale / minScale * 100).round()
+            : (ffi.canvasModel.scale * 100).round();
+        _showZoomToast('$curPct%');
       }
     }
   }

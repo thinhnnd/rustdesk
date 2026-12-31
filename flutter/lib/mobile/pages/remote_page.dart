@@ -1233,7 +1233,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     }
     final pi = ffiModel.pi;
     final hasMultiDisplays = pi.displays.length > 1;
-    final screenWidth = MediaQuery.of(context).size.width;
+    final media = MediaQuery.of(context);
+    final screenWidth = media.size.width;
+    final horizontalPad = max(8.0, max(media.padding.left, media.padding.right));
     const activeGold = GoldTheme.goldPrimaryDark;
     const defaultIconColor = GoldTheme.lightInk;
     final isMuted = bind.sessionGetToggleOptionSync(
@@ -1289,11 +1291,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
     return Positioned(
       top: toolbarTop,
-      left: 8,
-      right: 8,
+      left: horizontalPad,
+      right: horizontalPad,
       child: Center(
         child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: max(200.0, screenWidth - 16.0)),
+          constraints:
+              BoxConstraints(maxWidth: max(200.0, screenWidth - horizontalPad * 2)),
           child: FittedBox(
             fit: BoxFit.scaleDown,
             child: RepaintBoundary(
@@ -1469,11 +1472,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     final virtualMouseMode = ffiModel.virtualMouseMode;
     final remoteCursorState = ShowRemoteCursorState.find(widget.id);
     final showRemoteCursor = remoteCursorState.value;
-    const activeBlue = Color(0xFF2F80ED);
-    const textDark = Color(0xFF1F2329);
-    const textMuted = Color(0xFF646A73);
-    const dividerThin = Color(0xFFEBEEF5);
-    const dividerSection = Color(0xFFF2F4F7);
+    const activeBlue = GoldTheme.goldPrimaryDark;
+    const textDark = GoldTheme.lightInk;
+    const textMuted = GoldTheme.lightMuted;
+    const dividerThin = GoldTheme.lightBorder;
+    const dividerSection = GoldTheme.lightBg;
 
     void selectMode(bool wantTouch) {
       if (ffiModel.touchMode == wantTouch) return;
@@ -2080,46 +2083,67 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       );
     }
 
+    final media = MediaQuery.of(context);
+    final size = media.size;
+    final isLandscape = size.width > size.height;
     final toolbarTop = max(topInset + 8.0, 18.0);
+    final panelTop = toolbarTop + 48.0;
+    final bottomPad = max(10.0, media.padding.bottom + 8.0);
+    final leftPad = max(12.0, media.padding.left);
+    final rightPad = max(12.0, media.padding.right);
+    final maxH = max(160.0, size.height - panelTop - bottomPad);
+
     return Positioned.fill(
       child: Stack(
         fit: StackFit.expand,
         children: [
           GestureDetector(
-            behavior: HitTestBehavior.translucent,
+            behavior: HitTestBehavior.opaque,
             onTap: _dismissToolbarPanelFromScrim,
-            child: const SizedBox.expand(),
+            child: const ColoredBox(color: Color(0x38000000)),
           ),
           Positioned(
-            top: toolbarTop + 48,
-            left: 16,
-            right: 16,
-            child: Center(
-              child: Material(
-                color: Colors.transparent,
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxWidth: 345,
-                    maxHeight: max(220.0,
-                        MediaQuery.of(context).size.height - toolbarTop - 64),
-                  ),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(18),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withOpacity(0.28),
-                          blurRadius: 24,
-                          offset: const Offset(0, 8),
-                        ),
-                      ],
+            top: panelTop,
+            bottom: bottomPad,
+            left: leftPad,
+            right: rightPad,
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {},
+                child: Material(
+                  color: Colors.transparent,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: isLandscape ? 380 : 345,
+                      maxHeight: maxH,
                     ),
-                    clipBehavior: Clip.antiAlias,
-                    child: SingleChildScrollView(
-                      child: _mousePanelSubPage == 1
-                          ? buildMouseSettingsPage()
-                          : buildMainPage(),
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: GoldTheme.lightSurface,
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(
+                            color: GoldTheme.lightBorder, width: 1.0),
+                        boxShadow: const [
+                          BoxShadow(
+                            color: Color(0x47000000),
+                            blurRadius: 24,
+                            offset: Offset(0, 8),
+                          ),
+                        ],
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: Scrollbar(
+                        thumbVisibility: isLandscape,
+                        child: SingleChildScrollView(
+                          physics: const AlwaysScrollableScrollPhysics(
+                              parent: BouncingScrollPhysics()),
+                          child: _mousePanelSubPage == 1
+                              ? buildMouseSettingsPage()
+                              : buildMainPage(),
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -2143,10 +2167,15 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     if (_activeToolbarPanel == 'mouse') {
       return _buildDeskInMousePanel(keyboardIsVisible, topInset);
     }
-    final size = MediaQuery.of(context).size;
+    final media = MediaQuery.of(context);
+    final size = media.size;
     final isLandscape = size.width > size.height;
     final toolbarTop = max(topInset + 8.0, 18.0);
-    final maxH = max(200.0, size.height - toolbarTop - 64.0);
+    final panelTop = toolbarTop + 48.0;
+    final bottomPad = max(10.0, media.padding.bottom + 8.0);
+    final leftPad = max(12.0, media.padding.left);
+    final rightPad = max(12.0, media.padding.right);
+    final maxH = max(160.0, size.height - panelTop - bottomPad);
     final maxW = _activeToolbarPanel == 'action'
         ? (isLandscape ? 540.0 : 390.0)
         : (isLandscape ? 460.0 : 400.0);
@@ -2156,37 +2185,43 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         fit: StackFit.expand,
         children: [
           GestureDetector(
-            behavior: HitTestBehavior.translucent,
+            behavior: HitTestBehavior.opaque,
             onTap: _dismissToolbarPanelFromScrim,
-            child: const SizedBox.expand(),
+            child: const ColoredBox(color: Color(0x38000000)),
           ),
           Positioned(
-            top: toolbarTop + 48,
-            left: 12,
-            right: 12,
-            child: Center(
-              child: Material(
-                color: Colors.transparent,
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: maxW, maxHeight: maxH),
-                  child: _activeToolbarPanel == 'screen'
-                      ? GoldDisplayPanel(
-                          id: widget.id,
-                          ffi: gFFI,
-                          onClose: () =>
-                              setState(() => _activeToolbarPanel = ''),
-                        )
-                      : GoldActionsPanel(
-                          id: widget.id,
-                          ffi: gFFI,
-                          password: widget.password,
-                          isSharedPassword: widget.isSharedPassword,
-                          forceRelay: widget.forceRelay,
-                          onClose: () =>
-                              setState(() => _activeToolbarPanel = ''),
-                          onOpenChat: () => onPressedTextChat(widget.id),
-                          onOpenVoiceCall: () => showChatOptions(widget.id),
-                        ),
+            top: panelTop,
+            bottom: bottomPad,
+            left: leftPad,
+            right: rightPad,
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {},
+                child: Material(
+                  color: Colors.transparent,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: maxW, maxHeight: maxH),
+                    child: _activeToolbarPanel == 'screen'
+                        ? GoldDisplayPanel(
+                            id: widget.id,
+                            ffi: gFFI,
+                            onClose: () =>
+                                setState(() => _activeToolbarPanel = ''),
+                          )
+                        : GoldActionsPanel(
+                            id: widget.id,
+                            ffi: gFFI,
+                            password: widget.password,
+                            isSharedPassword: widget.isSharedPassword,
+                            forceRelay: widget.forceRelay,
+                            onClose: () =>
+                                setState(() => _activeToolbarPanel = ''),
+                            onOpenChat: () => onPressedTextChat(widget.id),
+                            onOpenVoiceCall: () => showChatOptions(widget.id),
+                          ),
+                  ),
                 ),
               ),
             ),
