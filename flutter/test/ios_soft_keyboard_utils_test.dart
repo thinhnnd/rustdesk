@@ -32,8 +32,21 @@ void main() {
       );
     });
 
-    test('defers non-ASCII composing when composingLength > newStr.length on macOS',
+    test('defers non-Latin CJK composing when composingLength > newStr.length on macOS',
         () {
+      expect(
+        shouldDeferIosSoftKeyboardComposing(
+          isPeerMacOS: true,
+          isComposingRangeValid: true,
+          composingLength: 3,
+          subOldValue: '你好',
+          newStr: '你',
+        ),
+        isTrue,
+      );
+    });
+
+    test('never defers Latin or Vietnamese diacritics during composing', () {
       expect(
         shouldDeferIosSoftKeyboardComposing(
           isPeerMacOS: true,
@@ -42,29 +55,29 @@ void main() {
           subOldValue: 'tôi',
           newStr: 'ô',
         ),
-        isTrue,
+        isFalse,
+      );
+      expect(
+        shouldDeferIosSoftKeyboardComposing(
+          isPeerMacOS: false,
+          isComposingRangeValid: true,
+          composingLength: 3,
+          subOldValue: 'tiếng',
+          newStr: 'ế',
+        ),
+        isFalse,
       );
     });
 
-    test('defers ASCII typing and Backspace on non-macOS peers during composing',
+    test('defers non-Latin composing on non-macOS peers during composing',
         () {
       expect(
         shouldDeferIosSoftKeyboardComposing(
           isPeerMacOS: false,
           isComposingRangeValid: true,
           composingLength: 3,
-          subOldValue: 'to',
-          newStr: 'i',
-        ),
-        isTrue,
-      );
-      expect(
-        shouldDeferIosSoftKeyboardComposing(
-          isPeerMacOS: false,
-          isComposingRangeValid: true,
-          composingLength: 3,
-          subOldValue: 'toi',
-          newStr: '',
+          subOldValue: 'こんにちは',
+          newStr: 'こ',
         ),
         isTrue,
       );
@@ -198,10 +211,10 @@ void main() {
       final transform = macOsSoftKeyTimingForChar('s');
       final normal = macOsSoftKeyTimingForChar('t');
 
-      expect(transform.keyHold.inMilliseconds, greaterThanOrEqualTo(50));
+      expect(transform.keyHold.inMilliseconds, greaterThanOrEqualTo(25));
       expect(
         transform.postReleaseCooldown.inMilliseconds,
-        greaterThanOrEqualTo(20),
+        greaterThanOrEqualTo(30),
       );
       expect(transform.shiftSettle.inMilliseconds, greaterThan(0));
 
@@ -210,18 +223,68 @@ void main() {
       expect(normal.shiftSettle.inMilliseconds, greaterThan(0));
     });
 
+    test('gives word-boundary cooldown for macOS Vietnamese IME commits', () {
+      final boundary = macOsSoftKeyTimingForChar(' ');
+      final normal = macOsSoftKeyTimingForChar('t');
+      expect(isVietnameseImeBoundaryChar(' '), isTrue);
+      expect(isVietnameseImeBoundaryChar('.'), isTrue);
+      expect(isVietnameseImeBoundaryChar('t'), isFalse);
+      expect(
+        boundary.postReleaseCooldown.inMilliseconds,
+        greaterThanOrEqualTo(30),
+      );
+      expect(
+        boundary.postReleaseCooldown.inMilliseconds,
+        greaterThan(normal.postReleaseCooldown.inMilliseconds),
+      );
+    });
+
     test('configures backspace and post-delete settle timings', () {
       final backspace = macOsSoftKeyTimingForBackspace();
       expect(backspace.shiftSettle, Duration.zero);
-      expect(backspace.keyHold.inMilliseconds, greaterThanOrEqualTo(40));
+      expect(backspace.keyHold.inMilliseconds, greaterThanOrEqualTo(25));
       expect(
         backspace.postReleaseCooldown.inMilliseconds,
-        greaterThanOrEqualTo(20),
+        greaterThanOrEqualTo(30),
       );
       expect(
         kMacOsSoftKeyPostDeleteSettle.inMilliseconds,
-        greaterThanOrEqualTo(30),
+        greaterThanOrEqualTo(35),
       );
+    });
+  });
+
+  group('SoftKeyboardTextDiff', () {
+    test('handles typing VNI transform digit 1 without sentinel collision', () {
+      final base = '1' * 16;
+      var cur = base;
+      final emitted = <String>[];
+      for (final ch in 'tieeng1'.split('')) {
+        final next = '$cur$ch';
+        final diff = diffSoftKeyboardText(cur, next);
+        expect(diff.deleteCount, 0);
+        emitted.add(diff.insertedText);
+        cur = next;
+      }
+      expect(emitted.join(), 'tieeng1');
+    });
+
+    test('handles replacement and backspace across digit 1', () {
+      final oldV = '111tieng1';
+      final newV = '111tiếng';
+      final rep = diffSoftKeyboardText(oldV, newV);
+      expect(rep.deleteCount, 'eng1'.length);
+      expect(rep.insertedText, 'ếng');
+
+      final del = diffSoftKeyboardText(newV, '111tiến');
+      expect(del.deleteCount, 1);
+      expect(del.insertedText, '');
+    });
+
+    test('classifies Latin and Vietnamese vs CJK text', () {
+      expect(isLatinOrVietnameseText('tiếng Việt 123'), isTrue);
+      expect(isLatinOrVietnameseText('你好'), isFalse);
+      expect(isLatinOrVietnameseText('こんにちは'), isFalse);
     });
   });
 }

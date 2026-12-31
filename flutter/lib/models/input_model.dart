@@ -962,6 +962,21 @@ class InputModel {
             up: e is KeyUpEvent,
             mapMode: true);
       }
+      // UVieMac posts synthetic Unicode CGEvent with virtualKey 0 (maps to keyA).
+      // Forward non-ASCII characters directly as text so Flutter desktop macOS
+      // clients do not turn Vietnamese output into literal 'a' or drop it.
+      if (isMacOS &&
+          e is KeyDownEvent &&
+          e.physicalKey == PhysicalKeyboardKey.keyA &&
+          !ctrl &&
+          !alt &&
+          !command &&
+          e.character != null &&
+          e.character!.isNotEmpty &&
+          e.character!.codeUnits.any((u) => u > 127)) {
+        bind.sessionInputString(sessionId: sessionId, value: e.character!);
+        return KeyEventResult.handled;
+      }
       // FIXME: e.character is wrong for dead keys, eg: ^ in de
       newKeyboardMode(
           e.character ?? '',
@@ -1480,6 +1495,15 @@ class InputModel {
         sessionId: sessionId,
         msg: json
             .encode(modify({'id': id, 'type': 'wheel', 'y': y.toString()})));
+  }
+
+  /// Send horizontal and vertical wheel scroll events.
+  Future<void> scrollXY(int x, int y) async {
+    if (isViewCamera) return;
+    await bind.sessionSendMouse(
+        sessionId: sessionId,
+        msg: json.encode(modify(
+            {'id': id, 'type': 'wheel', 'x': x.toString(), 'y': y.toString()})));
   }
 
   /// Reset key modifiers to false, including [shift], [ctrl], [alt] and [command].
