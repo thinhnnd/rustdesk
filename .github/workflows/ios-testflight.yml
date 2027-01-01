@@ -306,7 +306,7 @@ jobs:
           # altool delivers it, and its state carries real errors on
           # rejection. The `builds` resource only appears after Apple's
           # processing finishes, which can take 45+ minutes.
-          build_id = None
+          upload_complete = False
           for _ in range(45):
               _, data = api("GET", f"/apps/{APP_ID}/buildUploads?limit=10")
               for u in data.get("data", []):
@@ -319,21 +319,45 @@ jobs:
                       raise SystemExit(
                           f"Build upload {u['id']} state: {state} {errors}")
                   if state == "COMPLETE":
-                      build_id = u["id"]
+                      upload_complete = True
                   break
-              if build_id:
+              if upload_complete:
                   break
               time.sleep(60)
-          if not build_id:
+          if not upload_complete:
               raise SystemExit("Uploaded build still not processed by App Store Connect")
 
+          # The upload id is not the build id. Resolve the processed `builds`
+          # resource by version and wait until Apple marks it VALID, then the
+          # beta group relationship accepts it.
+          build_id = None
+          for _ in range(60):
+              status, data = api(
+                  "GET",
+                  f"/builds?filter[app]={APP_ID}&filter[version]={BUILD_NUMBER}&sort=-uploadedDate&limit=1")
+              if status == 200:
+                  items = data.get("data", [])
+                  if items:
+                      attrs = items[0]["attributes"]
+                      processing = attrs.get("processingState")
+                      if processing == "VALID":
+                          build_id = items[0]["id"]
+                          break
+                      if processing == "FAILED":
+                          raise SystemExit(
+                              f"Build processing failed: {attrs.get('processingState')}")
+              time.sleep(30)
+          if not build_id:
+              raise SystemExit("Processed build never reached VALID state")
+
           for _ in range(10):
-              status, _ = api(
+              status, body = api(
                   "POST", f"/betaGroups/{GROUP_ID}/relationships/builds",
                   {"data": [{"type": "builds", "id": build_id}]})
               if status in (200, 201, 204):
                   print(f"Build {build_id} assigned to Internal Testers")
                   break
+              print(f"Assign attempt returned {status}: {body}")
               time.sleep(20)
           else:
               raise SystemExit("Could not assign build to Internal Testers group")
