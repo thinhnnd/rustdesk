@@ -98,10 +98,13 @@ const String _kAutoLockOnPauseOption = 'deskin-auto-lock-on-pause';
 
 class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Timer? _timer;
-  bool _showBar = false;
-  String _activeToolbarPanel = ''; // '' | 'mouse' | 'screen' | 'action'
+  final RxBool _showBar = false.obs;
+  final RxString _activeToolbarPanel = ''.obs; // '' | 'mouse' | 'screen' | 'action'
   int _panelOpenedAtMs = 0;
-  int _mousePanelSubPage = 0; // 0: main, 1: mouse settings
+  // Pointer that opened the current panel. The scrim ignores this pointer so
+  // the opening tap's release never closes the panel it just opened.
+  int? _panelOpeningPointerId;
+  final RxInt _mousePanelSubPage = 0.obs; // 0: main, 1: mouse settings
   bool _showOperationGuideOverlay = false;
   bool _operationGuideIsTouchPage = true;
   bool _alwaysShowShortcuts = false;
@@ -146,28 +149,32 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   void _toggleToolbarPanel(String name) {
     final now = DateTime.now().millisecondsSinceEpoch;
-    if (_activeToolbarPanel == name) {
+    if (_activeToolbarPanel.value == name) {
       if (now - _panelOpenedAtMs < 220) return;
       setState(() {
-        _activeToolbarPanel = '';
-        _mousePanelSubPage = 0;
+        _activeToolbarPanel.value = '';
+        _mousePanelSubPage.value = 0;
       });
     } else {
       setState(() {
-        _activeToolbarPanel = name;
-        _mousePanelSubPage = 0;
+        _activeToolbarPanel.value = name;
+        _mousePanelSubPage.value = 0;
         _panelOpenedAtMs = now;
       });
     }
   }
 
-  void _dismissToolbarPanelFromScrim() {
-    final now = DateTime.now().millisecondsSinceEpoch;
-    if (now - _panelOpenedAtMs < 250) return;
-    setState(() {
-      _activeToolbarPanel = '';
-      _mousePanelSubPage = 0;
-    });
+  void _resetPanel(String source) {
+    _activeToolbarPanel.value = '';
+    _mousePanelSubPage.value = 0;
+  }
+
+  // A scrim tap closes the panel only for a pointer that went down after the
+  // panel had already opened. Pointer identity is deterministic, unlike a
+  // time-based guard which a slow tap can still trip.
+  void _onScrimPointerDown(PointerDownEvent event) {
+    if (_panelOpeningPointerId == event.pointer) return;
+    _resetPanel('scrim');
   }
 
   void _enqueueSoftKey(Future<void> Function() action) {
@@ -457,7 +464,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       }
     } else {
       _openingSoftKeyboard = false;
-      _showBar = false;
+      _showBar.value = false;
       _iosKeyboardWorkaroundTimer?.cancel();
       _iosKeyboardWorkaroundTimer = null;
       _timer?.cancel();
@@ -938,9 +945,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _resetSoftKeyboardBuffer();
     setState(() {
       _showEdit = true;
-      _showBar = false;
-      _activeToolbarPanel = '';
-      _mousePanelSubPage = 0;
+      _showBar.value = false;
+      _resetPanel('openKeyboard');
     });
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
         overlays: SystemUiOverlay.values);
@@ -983,9 +989,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _iosKeyboardWorkaroundTimer?.cancel();
     setState(() {
       _showEdit = false;
-      _showBar = false;
-      _activeToolbarPanel = '';
-      _mousePanelSubPage = 0;
+      _showBar.value = false;
+      _resetPanel('hideKeyboard');
     });
     gFFI.chatModel.softKeyboardRequested.value = false;
     gFFI.invokeMethod("enable_soft_keyboard", false);
@@ -1009,7 +1014,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     if (isWebDesktop ||
         ffiModel.pi.displays.isEmpty ||
         keyboardIsVisible ||
-        _showBar) {
+        _showBar.value) {
       return const Offstage();
     }
     final media = MediaQuery.of(context);
@@ -1111,7 +1116,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               if (tapLeft) {
                 openKeyboard();
               } else {
-                setState(() => _showBar = true);
+                setState(() => _showBar.value = true);
               }
             }
           },
@@ -1236,7 +1241,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     final ffiModel = Provider.of<FfiModel>(context);
     if (isWebDesktop ||
         ffiModel.pi.displays.isEmpty ||
-        !_showBar ||
+        !_showBar.value ||
         keyboardIsVisible) {
       return const Offstage();
     }
@@ -1262,37 +1267,44 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     }) {
       final effectiveFg =
           active ? Colors.white : (iconColor ?? defaultIconColor);
-      return InkWell(
-        onTap: () {
-          HapticFeedback.selectionClick();
-          onTap();
+      return Listener(
+        onPointerDown: (event) {
+          // Remember the pointer that pressed a toolbar button so the scrim
+          // ignores this same pointer and does not close the panel it opens.
+          _panelOpeningPointerId = event.pointer;
         },
-        borderRadius: BorderRadius.circular(18),
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 38, minWidth: 38),
-          padding: EdgeInsets.symmetric(
-              horizontal: label != null ? 10 : 9, vertical: 8),
-          decoration: BoxDecoration(
-            color: active ? activeGold : (bgColor ?? Colors.transparent),
-            borderRadius: BorderRadius.circular(18),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              customIcon ?? Icon(icon, color: effectiveFg, size: 18),
-              if (label != null) ...[
-                const SizedBox(width: 4),
-                Text(
-                  label,
-                  style: TextStyle(
-                    color: effectiveFg,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
+        child: InkWell(
+          onTap: () {
+            HapticFeedback.selectionClick();
+            onTap();
+          },
+          borderRadius: BorderRadius.circular(18),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 38, minWidth: 38),
+            padding: EdgeInsets.symmetric(
+                horizontal: label != null ? 10 : 9, vertical: 8),
+            decoration: BoxDecoration(
+              color: active ? activeGold : (bgColor ?? Colors.transparent),
+              borderRadius: BorderRadius.circular(18),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                customIcon ?? Icon(icon, color: effectiveFg, size: 18),
+                if (label != null) ...[
+                  const SizedBox(width: 4),
+                  Text(
+                    label,
+                    style: TextStyle(
+                      color: effectiveFg,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
-                ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
       );
@@ -1333,7 +1345,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                               ? Icons.touch_app_rounded
                               : Icons.mouse_rounded,
                           label: ffiModel.touchMode ? 'Touch' : 'Mouse',
-                          active: _activeToolbarPanel == 'mouse',
+                          active: _activeToolbarPanel.value == 'mouse',
                           onTap: () => _toggleToolbarPanel('mouse'),
                         ),
                       const SizedBox(width: 2),
@@ -1357,8 +1369,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                           label: 'Android',
                           onTap: () {
                             setState(() {
-                              _showBar = false;
-                              _activeToolbarPanel = '';
+                              _showBar.value = false;
+                              _activeToolbarPanel.value = '';
                             });
                             gFFI.dialogManager
                                 .toggleMobileActionsOverlay(ffi: gFFI);
@@ -1414,7 +1426,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                             width: 18,
                             height: 18,
                           ),
-                          active: _activeToolbarPanel == 'screen',
+                          active: _activeToolbarPanel.value == 'screen',
                           onTap: () => _toggleToolbarPanel('screen'),
                         );
                       }),
@@ -1422,14 +1434,14 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       buildToolBtn(
                         icon: Icons.tv_rounded,
                         label: 'Screen',
-                        active: _activeToolbarPanel == 'screen',
+                        active: _activeToolbarPanel.value == 'screen',
                         onTap: () => _toggleToolbarPanel('screen'),
                       ),
                       // 5. Actions panel
                       buildToolBtn(
                         icon: Icons.layers_outlined,
                         label: 'Action',
-                        active: _activeToolbarPanel == 'action',
+                        active: _activeToolbarPanel.value == 'action',
                         onTap: () => _toggleToolbarPanel('action'),
                       ),
                       const SizedBox(width: 2),
@@ -1447,9 +1459,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         icon: Icons.expand_less_rounded,
                         iconColor: const Color(0xFF64748B),
                         onTap: () => setState(() {
-                          _showBar = false;
-                          _activeToolbarPanel = '';
-                          _mousePanelSubPage = 0;
+                          _showBar.value = false;
+                          _activeToolbarPanel.value = '';
+                          _mousePanelSubPage.value = 0;
                         }),
                       ),
                     ],
@@ -1471,8 +1483,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     final ffiModel = Provider.of<FfiModel>(context);
     if (isWebDesktop ||
         ffiModel.pi.displays.isEmpty ||
-        !_showBar ||
-        _activeToolbarPanel != 'mouse' ||
+        !_showBar.value ||
+        _activeToolbarPanel.value != 'mouse' ||
         keyboardIsVisible) {
       return const Offstage();
     }
@@ -1627,7 +1639,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               borderRadius: BorderRadius.circular(10),
               onTap: () {
                 HapticFeedback.selectionClick();
-                setState(() => _mousePanelSubPage = 0);
+                setState(() => _mousePanelSubPage.value = 0);
               },
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
@@ -1749,7 +1761,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             // Cursor Mode Options (giống hệt ảnh DeskIn)
             buildNavRow(
               title: 'Mouse Settings',
-              onTap: () => setState(() => _mousePanelSubPage = 1),
+              onTap: () => setState(() => _mousePanelSubPage.value = 1),
             ),
             const Divider(
                 height: 1, thickness: 1, indent: 18, endIndent: 18, color: dividerThin),
@@ -1875,7 +1887,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             leadingIcon: Icons.tune_rounded,
             onTap: () {
               setState(() {
-                _activeToolbarPanel = '';
+                _activeToolbarPanel.value = '';
               });
               showDeskInShortcutModal(context, gFFI);
             },
@@ -2106,9 +2118,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          GestureDetector(
+          Listener(
             behavior: HitTestBehavior.opaque,
-            onTap: _dismissToolbarPanelFromScrim,
+            onPointerDown: _onScrimPointerDown,
             child: const ColoredBox(color: Color(0x38000000)),
           ),
           Positioned(
@@ -2153,7 +2165,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                           controller: _mousePanelScrollController,
                           physics: const AlwaysScrollableScrollPhysics(
                               parent: BouncingScrollPhysics()),
-                          child: _mousePanelSubPage == 1
+                          child: _mousePanelSubPage.value == 1
                               ? buildMouseSettingsPage()
                               : buildMainPage(),
                         ),
@@ -2173,12 +2185,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     final ffiModel = Provider.of<FfiModel>(context);
     if (isWebDesktop ||
         ffiModel.pi.displays.isEmpty ||
-        !_showBar ||
-        _activeToolbarPanel.isEmpty ||
+        !_showBar.value ||
+        _activeToolbarPanel.value.isEmpty ||
         keyboardIsVisible) {
       return const Offstage();
     }
-    if (_activeToolbarPanel == 'mouse') {
+    if (_activeToolbarPanel.value == 'mouse') {
       return _buildDeskInMousePanel(keyboardIsVisible, topInset);
     }
     final media = MediaQuery.of(context);
@@ -2191,7 +2203,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     final rightPad = max(12.0, media.padding.right);
     final maxH = max(160.0, size.height - panelTop - bottomPad);
     final availW = max(240.0, size.width - leftPad - rightPad);
-    final maxW = _activeToolbarPanel == 'action'
+    final maxW = _activeToolbarPanel.value == 'action'
         ? min(isLandscape ? 580.0 : 420.0, availW)
         : min(isLandscape ? 500.0 : 420.0, availW);
 
@@ -2199,9 +2211,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          GestureDetector(
+          Listener(
             behavior: HitTestBehavior.opaque,
-            onTap: _dismissToolbarPanelFromScrim,
+            onPointerDown: _onScrimPointerDown,
             child: const ColoredBox(color: Color(0x38000000)),
           ),
           Positioned(
@@ -2218,12 +2230,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                   color: Colors.transparent,
                   child: ConstrainedBox(
                     constraints: BoxConstraints(maxWidth: maxW, maxHeight: maxH),
-                    child: _activeToolbarPanel == 'screen'
+                    child: _activeToolbarPanel.value == 'screen'
                         ? GoldDisplayPanel(
                             id: widget.id,
                             ffi: gFFI,
                             onClose: () =>
-                                setState(() => _activeToolbarPanel = ''),
+                                setState(() => _activeToolbarPanel.value = ''),
                           )
                         : GoldActionsPanel(
                             id: widget.id,
@@ -2232,7 +2244,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                             isSharedPassword: widget.isSharedPassword,
                             forceRelay: widget.forceRelay,
                             onClose: () =>
-                                setState(() => _activeToolbarPanel = ''),
+                                setState(() => _activeToolbarPanel.value = ''),
                             onOpenChat: () => onPressedTextChat(widget.id),
                             onOpenVoiceCall: () => showChatOptions(widget.id),
                           ),
